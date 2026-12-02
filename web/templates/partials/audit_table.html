@@ -1,0 +1,115 @@
+<div class="space-y-6">
+    <div class="overflow-x-auto rounded-2xl border border-slate-800 bg-slate-900/60">
+        <table class="w-full text-left text-sm">
+            <thead class="border-b border-slate-800 bg-slate-900 text-xs uppercase text-slate-400">
+                <tr>
+                    <th class="px-4 py-3">Target</th>
+                    <th class="px-4 py-3">Media Types</th>
+                    <th class="px-4 py-3">Method</th>
+                    <th class="px-4 py-3">Enabled</th>
+                    <th class="px-4 py-3">Last Sync Status</th>
+                    <th class="px-4 py-3">Session / Auth</th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/70">
+                {% for row in target_rows %}
+                <tr class="hover:bg-slate-900/40">
+                    <td class="px-4 py-3 font-medium text-white">{{ row.name }} <span class="text-xs text-slate-500">({{ row.key }})</span></td>
+                    <td class="px-4 py-3 text-xs text-slate-300">{{ row.media }}</td>
+                    <td class="px-4 py-3 text-xs text-slate-400">{{ row.method }}</td>
+                    <td class="px-4 py-3">
+                        {% if row.enabled %}
+                            <span class="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-300">Enabled</span>
+                        {% else %}
+                            <span class="rounded-full bg-slate-800 px-2.5 py-0.5 text-xs font-medium text-slate-400">Disabled</span>
+                        {% endif %}
+                    </td>
+                    <td class="px-4 py-3 text-xs">
+                        <div class="flex items-center gap-2">
+                            {% if row.last_status == 'synced' %}
+                                <span class="rounded-full bg-emerald-500/20 px-2 py-0.5 font-medium text-emerald-300">Synced</span>
+                            {% elif row.last_status == 'pending_retry' %}
+                                <span class="rounded-full bg-amber-500/20 px-2 py-0.5 font-medium text-amber-300">Pending Retry</span>
+                                <button
+                                    hx-post="/audit/retry-target/{{ row.key }}"
+                                    hx-target="#audit-table-container"
+                                    class="rounded border border-indigo-700 bg-indigo-950/60 px-2 py-0.5 text-[11px] font-medium text-indigo-300 hover:bg-indigo-900/60 transition"
+                                >
+                                    Retry Target
+                                </button>
+                            {% else %}
+                                <span class="rounded-full bg-slate-800 px-2 py-0.5 font-medium text-slate-400">Skipped</span>
+                            {% endif %}
+                        </div>
+                    </td>
+                    <td class="px-4 py-3 text-xs">
+                        {% if row.is_browser %}
+                            <div class="flex flex-wrap items-center gap-2">
+                                {% if row.session_exists %}
+                                    <span class="text-emerald-400">Session Saved</span>
+                                {% else %}
+                                    <span class="text-amber-400">Login Needed</span>
+                                {% endif %}
+                                <button
+                                    hx-post="/audit/login/{{ row.key }}"
+                                    hx-target="#login-status-{{ row.key }}"
+                                    hx-disabled-elt="this"
+                                    hx-sync="this:drop"
+                                    class="rounded border border-indigo-700 bg-indigo-950/60 px-2.5 py-0.5 text-[11px] font-medium text-indigo-300 hover:bg-indigo-900/60 transition"
+                                >
+                                    {% if row.session_exists %}🌐 Re-login{% else %}🌐 Browser Login (1-Click Login){% endif %}
+                                </button>
+                                <span id="login-status-{{ row.key }}" class="text-[11px] text-slate-400"></span>
+                            </div>
+                        {% else %}
+                            <span class="text-slate-400">{{ row.auth_note }}</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    <div class="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+            <h2 class="text-base font-semibold text-white">Recent Sync Logs &amp; Pending Retries</h2>
+            <button
+                hx-post="/audit/retry-all"
+                hx-target="#audit-table-container"
+                class="rounded-lg border border-amber-800/70 bg-amber-950/40 px-3 py-1 text-xs font-medium text-amber-300 hover:bg-amber-900/50 transition"
+            >
+                🔁 Retry All Pending
+            </button>
+        </div>
+        {% if sync_logs %}
+            <div class="space-y-2 text-xs">
+                {% for log in sync_logs %}
+                <div class="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2">
+                    <div class="min-w-0 flex-1">
+                        <span class="font-semibold text-slate-200">{{ log.title }}</span>
+                        <span class="text-slate-500">-&gt; {{ log.target }}</span>
+                        {% if log.detail %}<span class="text-slate-400">({{ log.detail }})</span>{% endif %}
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                        {% if log.status == 'pending_retry' %}
+                            <button
+                                hx-post="/audit/retry/{{ log.id }}"
+                                hx-target="#audit-table-container"
+                                class="rounded border border-indigo-700 bg-indigo-950/60 px-2 py-0.5 text-[11px] font-medium text-indigo-300 hover:bg-indigo-900/60 transition"
+                            >
+                                Retry
+                            </button>
+                        {% endif %}
+                        <span class="rounded px-2 py-0.5 font-medium {% if log.status == 'synced' %}bg-emerald-500/20 text-emerald-300{% elif log.status == 'pending_retry' %}bg-amber-500/20 text-amber-300{% else %}bg-slate-800 text-slate-400{% endif %}">
+                            {% if log.status == 'synced' %}Synced{% elif log.status == 'pending_retry' %}Pending Retry (pending_retry){% else %}Skipped{% endif %}
+                        </span>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+        {% else %}
+            <p class="text-xs text-slate-500">No sync events recorded yet. Approve a batch in <a href="/" class="text-indigo-300 hover:underline">Capture</a> to see delivery logs here.</p>
+        {% endif %}
+    </div>
+</div>

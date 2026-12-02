@@ -1,0 +1,21 @@
+# OmniWatch runtime & secrets
+data/
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite*
+*.log
+*.log.err
+*.pid
+
+# Python / uv
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/

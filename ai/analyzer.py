@@ -1,0 +1,271 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import mimetypes
+from pathlib import Path
+import shutil
+import uuid
+
+from google import genai
+from google.genai import types
+import httpx
+
+from ai.schemas import ExtractionPayload, ExtractionResult
+from config import settings
+
+logger = logging.getLogger(__name__)
+
+SYSTEM_PROMPT = (
+    "You are OmniWatch, an expert media recommendation extractor. "
+    "Given social media captions, transcripts, comments, text notes, images, or video, "
+    "extract every recommended movie, TV show, anime, manga/manhwa, book, video game, "
+    "or Western comic/graphic novel. "
+    "Return valid JSON matching the schema with media_type strictly in "
+    "['movie', 'tv', 'anime', 'manga', 'book', 'game', 'comic']. "
+    "Write a concise 1-sentence 'hook' capturing why it was recommended."
+)
+
+
+def _guess_mime(path: Path) -> str:
+    mime, _ = mimetypes.guess_type(str(path))
+    return mime or "application/octet-stream"
+
+
+async def _extract_keyframes(video_path: Path, max_frames: int = 6) -> list[Path]:
+    """Extract up to 6 keyframes from a video using ffmpeg for vision-capable fallbacks."""
+    out_dir = Path(settings.TEMP_MEDIA_DIR) / f"frames_{uuid.uuid4().hex}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pattern = str(out_dir / "frame_%02d.jpg")
+
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(video_path),
+        "-vf",
+        "fps=1/5,scale=640:-1",
+        "-frames:v",
+        str(max_frames),
+        pattern,
+    ]
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        await asyncio.wait_for(proc.communicate(), timeout=30.0)
+    except Exception as exc:
+        logger.warning("ffmpeg keyframe extraction failed: %s", exc)
+        shutil.rmtree(out_dir, ignore_errors=True)
+        return []
+
+    frames = sorted(out_dir.glob("frame_*.jpg"))[:max_frames]
+    if not frames:
+        shutil.rmtree(out_dir, ignore_errors=True)
+    return frames
+
+
+def _cleanup_media_files(
+    video_path: Path | None,
+    image_paths: list[Path],
+    extra_dirs: list[Path] | None = None,
+) -> None:
+    """Delete temporary downloaded video/image files and temp subdirectories."""
+    if video_path and video_path.exists():
+        try:
+            video_path.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.debug("Failed to delete video %s: %s", video_path, exc)
+
+    for img in image_paths:
+        if img.exists():
+            try:
+                img.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.debug("Failed to delete image %s: %s", img, exc)
+        # Clean up gallery-dl temp folder if empty or inside TEMP_MEDIA_DIR
+        parent = img.parent
+        if parent.name.startswith(("gdl_", "frames_")) and parent.exists():
+            shutil.rmtree(parent, ignore_errors=True)
+
+    for d in extra_dirs or []:
+        if d.exists():
+            shutil.rmtree(d, ignore_errors=True)
+
+
+class MediaAnalyzer:
+    """Multi-backend AI extractor: Gemini primary -> Ollama -> OmniRoute."""
+
+    async def analyze(
+        self,
+        *,
+        text_context: str,
+        video_path: Path | None = None,
+        image_paths: list[Path] | None = None,
+    ) -> ExtractionResult:
+        images = list(image_paths or [])
+        keyframe_dirs: list[Path] = []
+        errors: list[str] = []
+
+        try:
+            for backend in settings.ai_fallback_list:
+                try:
+                    if backend == "gemini":
+                        payload = await self._run_gemini(text_context, video_path, images)
+                        return ExtractionResult(**payload.model_dump(), backend_used="gemini")
+
+                    if backend == "ollama":
+                        frames = images
+                        if not frames and video_path and video_path.exists():
+                            frames = await _extract_keyframes(video_path, max_frames=6)
+                            if frames:
+                                keyframe_dirs.append(frames[0].parent)
+                        payload = await self._run_openai_compat(
+                            base_url=settings.OLLAMA_BASE_URL,
+                            api_key="ollama",
+                            model=(
+                                settings.OLLAMA_VISION_MODEL
+                                if frames
+                                else settings.OLLAMA_TEXT_MODEL
+                            ),
+                            text_context=text_context,
+                            image_paths=frames,
+                            probe_first=False,
+                        )
+                        return ExtractionResult(**payload.model_dump(), backend_used="ollama")
+
+                    if backend == "omniroute":
+                        if not settings.OMNIROUTE_ENABLED:
+                            errors.append("omniroute: disabled")
+                            continue
+                        payload = await self._run_openai_compat(
+                            base_url=settings.OMNIROUTE_BASE_URL,
+                            api_key=settings.OMNIROUTE_API_KEY or "omniroute",
+                            model=settings.OMNIROUTE_MODEL,
+                            text_context=text_context,
+                            image_paths=images,
+                            probe_first=True,
+                        )
+                        return ExtractionResult(**payload.model_dump(), backend_used="omniroute")
+                except Exception as exc:
+                    logger.warning("AI backend '%s' failed: %s", backend, exc)
+                    errors.append(f"{backend}: {exc}")
+
+            raise RuntimeError("All AI backends failed: " + "; ".join(errors))
+        finally:
+            _cleanup_media_files(video_path, images, keyframe_dirs)
+
+    async def _run_gemini(
+        self,
+        text_context: str,
+        video_path: Path | None,
+        image_paths: list[Path],
+    ) -> ExtractionPayload:
+        if not settings.GEMINI_API_KEY:
+            raise ValueError("GEMINI_API_KEY is not configured")
+
+        client = genai.Client(api_key=settings.GEMINI_API_KEY)
+        has_media = bool((video_path and video_path.exists()) or image_paths)
+        model_name = (
+            settings.GEMINI_MULTIMODAL_MODEL if has_media else settings.GEMINI_TEXT_MODEL
+        )
+
+        contents: list[object] = [f"{SYSTEM_PROMPT}\n\nInput Content:\n{text_context}"]
+
+        uploaded_file = None
+        try:
+            if video_path and video_path.exists():
+                uploaded_file = await client.aio.files.upload(file=str(video_path))
+                contents.append(uploaded_file)
+
+            for img_path in image_paths:
+                if img_path.exists():
+                    img_bytes = await asyncio.to_thread(img_path.read_bytes)
+                    contents.append(
+                        types.Part.from_bytes(
+                            data=img_bytes,
+                            mime_type=_guess_mime(img_path),
+                        )
+                    )
+
+            response = await client.aio.models.generate_content(
+                model=model_name,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=ExtractionPayload,
+                    temperature=0.1,
+                ),
+            )
+            raw_text = response.text or "{}"
+            return ExtractionPayload.model_validate_json(raw_text)
+        finally:
+            if uploaded_file is not None and getattr(uploaded_file, "name", None):
+                try:
+                    await client.aio.files.delete(name=uploaded_file.name)
+                except Exception:
+                    pass
+
+    async def _run_openai_compat(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        model: str,
+        text_context: str,
+        image_paths: list[Path],
+        probe_first: bool,
+    ) -> ExtractionPayload:
+        base = base_url.rstrip("/")
+        headers = {"Authorization": f"Bearer {api_key}"}
+
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            if probe_first:
+                probe_resp = await client.get(f"{base}/models", headers=headers, timeout=2.0)
+                probe_resp.raise_for_status()
+
+            user_content: list[dict[str, object]] = [
+                {
+                    "type": "text",
+                    "text": (
+                        f"{SYSTEM_PROMPT}\n"
+                        'Return JSON: {"creator": str|null, "items": [{"title": str, '
+                        '"media_type": "movie|tv|anime|manga|book|game|comic", "year": int|null, '
+                        '"author_or_director": str|null, "hook": str, "confidence": float}]}.\n\n'
+                        f"Input Content:\n{text_context}"
+                    ),
+                }
+            ]
+            for img_path in image_paths[:6]:
+                if img_path.exists():
+                    raw_bytes = await asyncio.to_thread(img_path.read_bytes)
+                    b64 = base64.b64encode(raw_bytes).decode("ascii")
+                    mime = _guess_mime(img_path)
+                    user_content.append(
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:{mime};base64,{b64}"},
+                        }
+                    )
+
+            resp = await client.post(
+                f"{base}/chat/completions",
+                headers=headers,
+                json={
+                    "model": model,
+                    "messages": [
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "user", "content": user_content},
+                    ],
+                    "response_format": {"type": "json_object"},
+                    "temperature": 0.1,
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            content = data["choices"][0]["message"]["content"]
+            return ExtractionPayload.model_validate_json(content if isinstance(content, str) else json.dumps(content))

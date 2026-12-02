@@ -1,0 +1,254 @@
+<div
+    id="conn-card-{{ card.key }}"
+    data-conn-card
+    data-categories="{{ card.categories or 'all' }}"
+    data-search="{{ (card.name ~ ' ' ~ card.key ~ ' ' ~ card.subtitle)|lower }}"
+    class="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 space-y-3.5"
+    {% if card.kind == 'browser' and card.login_pending %}
+        hx-get="/connections/browser/{{ card.key }}/status"
+        hx-trigger="every 2s"
+        hx-swap="outerHTML"
+    {% endif %}
+>
+    <div class="flex items-start justify-between gap-2">
+        <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-1.5">
+                <h3 class="text-sm font-semibold text-white">{{ card.name }}</h3>
+                <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold {% if card.requirement == 'Required' %}bg-amber-500/20 text-amber-300{% elif card.requirement == 'Recommended' %}bg-sky-500/20 text-sky-300{% else %}bg-slate-800 text-slate-400{% endif %}">
+                    {{ card.requirement or 'Optional' }}
+                </span>
+            </div>
+            <p class="text-xs text-slate-400 mt-0.5">{{ card.subtitle }}</p>
+        </div>
+        {% if card.kind == 'browser' and card.login_error %}
+            <span class="shrink-0 rounded-full bg-rose-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-rose-300">
+                Launch Failed
+            </span>
+        {% elif card.kind == 'oauth' %}
+            {% set service = card.key %}
+            {% set result = card.initial_badge %}
+            {% set oob = false %}
+            {% include "partials/verify_badge.html" %}
+        {% elif card.connected %}
+            <span class="shrink-0 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+                {% if card.kind == 'browser' %}Session Active{% else %}Connected{% endif %}
+            </span>
+        {% else %}
+            <span class="shrink-0 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
+                {% if card.kind == 'browser' %}Login Needed{% else %}Not Connected{% endif %}
+            </span>
+        {% endif %}
+    </div>
+
+    {% if card.help_url or card.help_steps %}
+    <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/80 bg-slate-950/60 px-3 py-2">
+        <details class="w-full text-xs">
+            <summary class="flex cursor-pointer list-none items-center justify-between gap-2 text-[11px] font-medium text-slate-300 hover:text-white">
+                <span>📖 How to get this (30 sec)</span>
+                {% if card.help_url %}
+                    <a
+                        href="{{ card.help_url }}"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onclick="event.stopPropagation()"
+                        class="inline-flex items-center gap-1 rounded-md border border-indigo-700/70 bg-indigo-950/60 px-2 py-0.5 text-[11px] font-semibold text-indigo-300 hover:bg-indigo-900/70 transition"
+                    >
+                        {{ card.help_label or 'Get Key / App ↗' }}
+                    </a>
+                {% endif %}
+            </summary>
+            {% if card.help_steps %}
+            <ol class="mt-2 space-y-1 border-t border-slate-800/80 pt-2 pl-4 list-decimal text-[11px] text-slate-400">
+                {% for step in card.help_steps %}
+                    <li>{{ step }}</li>
+                {% endfor %}
+            </ol>
+            {% endif %}
+        </details>
+    </div>
+    {% endif %}
+
+    {% if card.kind == 'browser' %}
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <span class="text-[11px] text-slate-500">{{ card.session_file }}</span>
+            <div class="flex items-center gap-1.5">
+                {% if card.connected and not card.login_active %}
+                    <button
+                        type="button"
+                        hx-post="/connections/browser/{{ card.key }}/clear"
+                        hx-target="#conn-card-{{ card.key }}"
+                        hx-swap="outerHTML"
+                        hx-disabled-elt="this"
+                        class="rounded-lg border border-slate-700 bg-slate-800/70 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:border-rose-600/70 hover:text-rose-200 transition"
+                    >
+                        Clear
+                    </button>
+                {% endif %}
+                <button
+                    type="button"
+                    hx-post="/connections/browser/{{ card.key }}/login"
+                    hx-target="#conn-card-{{ card.key }}"
+                    hx-swap="outerHTML"
+                    hx-disabled-elt="this"
+                    hx-sync="this:drop"
+                    hx-disinherit="hx-get hx-trigger"
+                    {% if card.login_active %}disabled{% endif %}
+                    class="rounded-lg border px-3 py-1.5 text-xs font-medium transition {% if card.login_active %}border-slate-700 bg-slate-800/60 text-slate-400 cursor-not-allowed{% else %}border-indigo-700 bg-indigo-950/60 text-indigo-200 hover:bg-indigo-900/60{% endif %}"
+                >
+                    {% if card.login_active %}⏳ Login Open...{% else %}🌐 Browser Login{% endif %}
+                </button>
+            </div>
+        </div>
+        {% if card.login_error %}
+            <p class="text-[11px] text-rose-300 break-words">{{ card.login_error }}</p>
+        {% elif card.status_message %}
+            <p class="text-[11px] text-indigo-300">{{ card.status_message }}</p>
+        {% endif %}
+
+    {% elif card.kind == 'oauth' %}
+        {% if card.show_redirect_uri and card.redirect_uri %}
+        <div class="rounded-xl border border-slate-800 bg-slate-950/80 p-2.5 space-y-1">
+            <div class="flex items-center justify-between gap-2">
+                <label for="redirect-uri-{{ card.key }}" class="text-[11px] font-medium text-slate-300">
+                    Redirect URI (paste in {{ card.name }} app settings)
+                </label>
+                <button
+                    type="button"
+                    onclick="copyOmniText('{{ card.redirect_uri }}', this)"
+                    class="rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-indigo-300 hover:bg-slate-700 transition"
+                >
+                    Copy
+                </button>
+            </div>
+            <input
+                id="redirect-uri-{{ card.key }}"
+                type="text"
+                readonly
+                value="{{ card.redirect_uri }}"
+                onclick="this.select()"
+                class="w-full rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 font-mono text-[11px] text-indigo-200 focus:outline-none"
+            />
+        </div>
+        {% endif %}
+
+        {% if card.env_fields %}
+        <form hx-post="/connections/env" hx-target="#verify-badge-{{ card.key }}" hx-swap="outerHTML" class="space-y-2.5">
+            <input type="hidden" name="_verify_service" value="{{ card.key }}" />
+            {% for field in card.env_fields %}
+            <div>
+                <label for="field-{{ card.key }}-{{ field.key }}" class="block text-[11px] font-medium text-slate-300 mb-1">{{ field.label }}</label>
+                <div class="flex items-center gap-1.5" data-secret-wrapper>
+                    <input
+                        id="field-{{ card.key }}-{{ field.key }}"
+                        type="{{ 'password' if field.secret else 'text' }}"
+                        name="{{ field.key }}"
+                        value="{{ field.value }}"
+                        placeholder="{{ field.placeholder or '' }}"
+                        class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-600 focus:border-indigo-500 focus:outline-none"
+                    />
+                    {% if field.secret %}
+                        <button type="button" onclick="toggleSecretInput(this)" class="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-[11px] text-slate-300 hover:bg-slate-800">Show</button>
+                    {% endif %}
+                </div>
+            </div>
+            {% endfor %}
+            <div class="flex flex-wrap items-center gap-2 pt-1">
+                <button type="submit" class="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 transition">Save</button>
+                <button
+                    type="button"
+                    hx-post="/connections/verify/{{ card.key }}"
+                    hx-target="#verify-badge-{{ card.key }}"
+                    hx-swap="outerHTML"
+                    class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 transition"
+                >
+                    Verify
+                </button>
+                {% if card.show_connect_btn %}
+                <a
+                    href="/auth/{{ card.key }}/start"
+                    target="_blank"
+                    rel="noopener"
+                    class="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 transition"
+                >
+                    Connect Account
+                </a>
+                {% endif %}
+            </div>
+        </form>
+        {% endif %}
+
+        {% if card.supports_password_grant or card.show_code_fallback %}
+        <form hx-post="/auth/{{ card.key }}/callback" hx-target="#oauth-cb-status-{{ card.key }}" class="space-y-2.5 {% if card.env_fields %}border-t border-slate-800/80 pt-3{% endif %}">
+            {% if card.supports_password_grant %}
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                        <label for="oauth-user-{{ card.key }}" class="block text-[11px] font-medium text-slate-300 mb-1">
+                            {{ card.username_label or 'Username / Email' }}
+                        </label>
+                        <input
+                            id="oauth-user-{{ card.key }}"
+                            type="text"
+                            name="username"
+                            value="{{ card.username or '' }}"
+                            placeholder="{{ card.username_placeholder or 'Username / Email' }}"
+                            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-600 focus:border-indigo-500 focus:outline-none"
+                        />
+                    </div>
+                    <div>
+                        <label for="oauth-pass-{{ card.key }}" class="block text-[11px] font-medium text-slate-300 mb-1">
+                            Password
+                        </label>
+                        <div class="flex items-center gap-1" data-secret-wrapper>
+                            <input
+                                id="oauth-pass-{{ card.key }}"
+                                type="password"
+                                name="password"
+                                placeholder="Password"
+                                class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-600 focus:border-indigo-500 focus:outline-none"
+                            />
+                            <button type="button" onclick="toggleSecretInput(this)" class="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-[11px] text-slate-300">Show</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="submit" class="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 transition">
+                        Login &amp; Connect {{ card.name }}
+                    </button>
+                    {% if not card.env_fields %}
+                    <button
+                        type="button"
+                        hx-post="/connections/verify/{{ card.key }}"
+                        hx-target="#verify-badge-{{ card.key }}"
+                        hx-swap="outerHTML"
+                        class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 transition"
+                    >
+                        Verify
+                    </button>
+                    {% endif %}
+                </div>
+            {% endif %}
+
+            {% if card.show_code_fallback %}
+                <div>
+                    <label for="oauth-code-{{ card.key }}" class="block text-[11px] font-medium text-slate-400 mb-1">
+                        Manual Fallback: Paste Redirect URL or Code
+                    </label>
+                    <div class="flex items-center gap-2">
+                        <input
+                            id="oauth-code-{{ card.key }}"
+                            type="text"
+                            name="code_or_url"
+                            placeholder="http://127.0.0.1:8000/auth/{{ card.key }}/callback?code=..."
+                            class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-600 focus:border-indigo-500 focus:outline-none"
+                        />
+                        <button type="submit" class="shrink-0 rounded-lg border border-indigo-700 bg-indigo-950/60 px-2.5 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-900/60 transition">
+                            Exchange
+                        </button>
+                    </div>
+                </div>
+            {% endif %}
+            <div id="oauth-cb-status-{{ card.key }}" class="text-[11px] text-slate-400"></div>
+        </form>
+        {% endif %}
+    {% endif %}
+</div>

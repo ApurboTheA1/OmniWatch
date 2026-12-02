@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Library — OmniWatch{% endblock %}
+
+{% block content %}
+<div class="space-y-6">
+    <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+            <div class="flex items-center gap-2">
+                <h1 class="text-xl font-semibold text-white">Creator Consensus Library</h1>
+                <span class="omni-tip">
+                    <button type="button" onclick="toggleOmniTip(this)" aria-label="About Creator Consensus Library" class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-slate-700 bg-slate-800 text-[10px] font-bold text-slate-300 hover:border-indigo-500 hover:text-white">?</button>
+                    <span role="tooltip" class="omni-tip-pop">
+                        <strong>Approve vs. Drop:</strong> Approving an item in Capture adds it here permanently and boosts its <strong>🔥 Recommended Nx</strong> count whenever another creator recommends it. Dropping/deleting an item in Capture removes it before syncing.
+                    </span>
+                </span>
+            </div>
+            <p class="text-sm text-slate-400">Approved items ranked by <span class="text-amber-300 font-medium">🔥 Recommended Nx</span> frequency across creators. Filter by category pill or search below.</p>
+        </div>
+
+        <form
+            hx-get="/library/search"
+            hx-target="#library-grid"
+            hx-trigger="keyup changed delay:250ms from:#library-q, change from:#library-type"
+            class="flex flex-wrap items-center gap-2"
+        >
+            <label for="library-q" class="sr-only">Search library</label>
+            <input
+                id="library-q"
+                type="search"
+                name="q"
+                value="{{ q }}"
+                placeholder="Search title or creator..."
+                class="rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+            />
+            <label for="library-type" class="sr-only">Media type</label>
+            <select
+                id="library-type"
+                name="media_type"
+                class="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none"
+            >
+                <option value="all" {% if media_type == 'all' %}selected{% endif %}>All Types</option>
+                <option value="movie" {% if media_type == 'movie' %}selected{% endif %}>Movies</option>
+                <option value="tv" {% if media_type == 'tv' %}selected{% endif %}>TV Shows</option>
+                <option value="anime" {% if media_type == 'anime' %}selected{% endif %}>Anime</option>
+                <option value="manga" {% if media_type == 'manga' %}selected{% endif %}>Manga</option>
+                <option value="book" {% if media_type == 'book' %}selected{% endif %}>Books</option>
+                <option value="game" {% if media_type == 'game' %}selected{% endif %}>Games</option>
+                <option value="comic" {% if media_type == 'comic' %}selected{% endif %}>Comics</option>
+            </select>
+        </form>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2 text-xs">
+        <span class="omni-tip mr-1">
+            <button type="button" onclick="toggleOmniTip(this)" aria-label="About filter pills" class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-slate-700 bg-slate-800 text-[10px] font-bold text-slate-300 hover:border-indigo-500 hover:text-white">?</button>
+            <span role="tooltip" class="omni-tip-pop">
+                Click any <strong>filter pill</strong> to narrow your library to a single media type without reloading the page.
+            </span>
+        </span>
+        {% for val, label in [("all", "All"), ("movie", "Movies"), ("tv", "TV Shows"), ("anime", "Anime"), ("manga", "Manga"), ("book", "Books"), ("game", "Games"), ("comic", "Comics")] %}
+        <button
+            type="button"
+            hx-get="/library/search?media_type={{ val }}"
+            hx-include="#library-q"
+            hx-target="#library-grid"
+            onclick="const sel = document.getElementById('library-type'); if (sel) sel.value = '{{ val }}';"
+            class="rounded-full border px-3 py-1 transition {% if media_type == val %}border-indigo-500 bg-indigo-500/20 text-indigo-200{% else %}border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700 hover:text-slate-200{% endif %}"
+        >
+            {{ label }}
+        </button>
+        {% endfor %}
+    </div>
+
+    <div id="library-grid">
+        {% include "partials/library_grid.html" %}
+    </div>
+</div>
+{% endblock %}

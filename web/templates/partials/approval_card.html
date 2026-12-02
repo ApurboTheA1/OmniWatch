@@ -1,0 +1,185 @@
+<div id="batch-{{ batch.id }}" class="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 shadow-lg space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+        <div class="flex items-center gap-2 text-xs">
+            <span class="rounded-md bg-indigo-500/20 px-2 py-0.5 font-semibold uppercase text-indigo-300">{{ batch.platform }}</span>
+            {% if batch.creator %}
+                <span class="font-medium text-slate-200">{{ batch.creator }}</span>
+            {% endif %}
+            {% if batch.ai_backend %}
+                <span class="rounded-md bg-slate-800 px-2 py-0.5 text-slate-400">AI: {{ batch.ai_backend }}</span>
+            {% endif %}
+            {% if batch.source_url %}
+                <a href="{{ batch.source_url }}" target="_blank" class="truncate max-w-xs text-slate-400 hover:text-indigo-300">{{ batch.source_url }}</a>
+            {% endif %}
+        </div>
+
+        <div class="flex items-center gap-2">
+            <button
+                hx-post="/queue/batch/{{ batch.id }}/dismiss"
+                hx-target="#batch-{{ batch.id }}"
+                hx-swap="outerHTML"
+                class="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 transition"
+            >
+                Dismiss
+            </button>
+            <button
+                hx-post="/queue/batch/{{ batch.id }}/approve"
+                hx-target="#batch-{{ batch.id }}"
+                hx-swap="outerHTML"
+                class="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 transition"
+            >
+                Approve &amp; Sync
+            </button>
+        </div>
+    </div>
+
+    {% if batch.get("items") %}
+        <div class="space-y-2.5">
+            {% for item in batch["items"] %}
+            {% set res = item.get("resolved") or {} %}
+            {% set dup = res.get("duplicate") or {} %}
+            {% set active_overrides = item.get("target_overrides") %}
+            <div class="flex flex-col gap-3 rounded-xl border border-slate-800/80 bg-slate-950/70 p-3">
+                <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div class="flex items-start gap-3">
+                        <input
+                            type="checkbox"
+                            {% if item.selected %}checked{% endif %}
+                            hx-post="/queue/item/{{ item.id }}/toggle"
+                            hx-target="#batch-{{ batch.id }}"
+                            hx-swap="outerHTML"
+                            class="mt-1 h-4 w-4 rounded border-slate-600 bg-slate-900 text-indigo-600 cursor-pointer"
+                        />
+                        {% if res.get("poster_url") %}
+                            <img
+                                src="{{ res.get('poster_url') }}"
+                                alt="{{ res.get('canonical_title') or item.title }}"
+                                class="h-16 w-11 shrink-0 rounded-md border border-slate-800 object-cover bg-slate-900"
+                                loading="lazy"
+                            />
+                        {% endif %}
+                        <div>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="font-semibold text-sm text-white">{{ res.get("canonical_title") or item.title }}</span>
+                                {% if res.get("year") or item.year %}
+                                    <span class="text-xs text-slate-400">({{ res.get("year") or item.year }})</span>
+                                {% endif %}
+                                {% if res.get("author_or_director") or item.author_or_director %}
+                                    <span class="text-xs text-slate-400">by {{ res.get("author_or_director") or item.author_or_director }}</span>
+                                {% endif %}
+                                {% if res.get("anime_format") %}
+                                    <span class="rounded bg-purple-500/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-purple-300">{{ res.get("anime_format") }}</span>
+                                {% endif %}
+                                {% if res.get("edition_type") %}
+                                    <span class="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-sky-300">{{ res.get("edition_type") }}</span>
+                                {% endif %}
+                                {% set conf_pct = ((item.get("confidence", 0.9) or 0.9) * 100)|round|int %}
+                                <span
+                                    title="AI extraction confidence score ({{ conf_pct }}%)"
+                                    class="rounded px-1.5 py-0.5 text-[10px] font-semibold {% if conf_pct >= 85 %}bg-emerald-500/15 text-emerald-300{% elif conf_pct >= 65 %}bg-amber-500/15 text-amber-300{% else %}bg-rose-500/15 text-rose-300{% endif %}"
+                                >
+                                    {{ conf_pct }}% conf
+                                </span>
+                                {% if dup.get("is_duplicate") %}
+                                    <span class="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                                        Already Saved{% if dup.get("in_local_ledger") %} ({{ dup.get("local_recommendation_count", 1) }}x){% endif %}{% if dup.get("live_matches") %}: {{ dup.get("live_matches")|join(", ") }}{% endif %}
+                                    </span>
+                                {% endif %}
+                            </div>
+                            {% if item.hook %}
+                                <p class="mt-0.5 text-xs text-slate-400">{{ item.hook }}</p>
+                            {% endif %}
+                            {% if res.get("watch_providers") %}
+                                <div class="mt-1.5 flex flex-wrap items-center gap-1">
+                                    <span class="text-[10px] uppercase tracking-wider text-slate-500">Watch:</span>
+                                    {% for provider in res.get("watch_providers")[:4] %}
+                                        <span class="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">{{ provider }}</span>
+                                    {% endfor %}
+                                </div>
+                            {% endif %}
+                        </div>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-2 self-end sm:self-center">
+                        <input
+                            type="text"
+                            name="target_list"
+                            value="{{ item.target_list or '' }}"
+                            list="custom-lists-{{ batch.id }}"
+                            placeholder="Custom list (optional)"
+                            hx-post="/queue/item/{{ item.id }}/list"
+                            hx-trigger="change"
+                            hx-target="#batch-{{ batch.id }}"
+                            hx-swap="outerHTML"
+                            class="w-36 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-200 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                        />
+                        <select
+                            name="media_type"
+                            hx-post="/queue/item/{{ item.id }}/type"
+                            hx-target="#batch-{{ batch.id }}"
+                            hx-swap="outerHTML"
+                            class="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                        >
+                            {% for mtype in ["movie", "tv", "anime", "manga", "book", "game", "comic"] %}
+                                <option value="{{ mtype }}" {% if item.media_type == mtype %}selected{% endif %}>{{ mtype }}</option>
+                            {% endfor %}
+                        </select>
+                        <button
+                            hx-delete="/queue/item/{{ item.id }}"
+                            hx-target="#batch-{{ batch.id }}"
+                            hx-swap="outerHTML"
+                            title="Drop item"
+                            class="rounded-lg border border-rose-900/60 bg-rose-950/40 px-2.5 py-1 text-xs text-rose-300 hover:bg-rose-900/50 transition"
+                        >
+                            Drop
+                        </button>
+                    </div>
+                </div>
+
+                {% if enabled_targets|default([]) %}
+                <details class="border-t border-slate-800/70 pt-2 text-[11px]" {% if active_overrides is not none %}open{% endif %}>
+                    <summary class="cursor-pointer select-none text-slate-400 hover:text-slate-200">
+                        Target Overrides
+                        {% if active_overrides is not none %}
+                            <span class="ml-1 rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] text-indigo-300">{{ active_overrides|length }} selected</span>
+                        {% else %}
+                            <span class="ml-1 text-slate-500">(all enabled applicable)</span>
+                        {% endif %}
+                    </summary>
+                    <form
+                        hx-post="/queue/item/{{ item.id }}/targets"
+                        hx-trigger="change"
+                        hx-target="#batch-{{ batch.id }}"
+                        hx-swap="outerHTML"
+                        class="mt-2 flex flex-wrap gap-2"
+                    >
+                        <input type="hidden" name="override_active" value="1" />
+                        {% for tkey in enabled_targets %}
+                        <label class="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900/80 px-2 py-1 cursor-pointer hover:border-slate-700">
+                            <input
+                                type="checkbox"
+                                name="targets"
+                                value="{{ tkey }}"
+                                {% if active_overrides is not none %}{% if tkey in active_overrides %}checked{% endif %}{% else %}checked{% endif %}
+                                class="h-3.5 w-3.5 rounded border-slate-600 bg-slate-950 text-indigo-600"
+                            />
+                            <span class="text-slate-300">{{ (target_metadata.get(tkey) or {}).get("name", tkey) }}</span>
+                        </label>
+                        {% endfor %}
+                    </form>
+                </details>
+                {% endif %}
+            </div>
+            {% endfor %}
+        </div>
+        <datalist id="custom-lists-{{ batch.id }}">
+            {% for target_name, lists in (custom_lists|default({})).items() %}
+                {% for lst in lists %}
+                    <option value="{{ lst.name }}">{{ target_name }}: {{ lst.name }}</option>
+                {% endfor %}
+            {% endfor %}
+        </datalist>
+    {% else %}
+        <p class="text-xs text-slate-500">No items remaining in this batch.</p>
+    {% endif %}
+</div>

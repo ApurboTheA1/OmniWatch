@@ -1,0 +1,10 @@
+<div class="rounded-xl border border-slate-800 bg-slate-900/80 px-4 py-2.5 text-xs text-slate-200 flex flex-wrap items-center gap-3">
+    <span class="font-semibold text-white">Verification Summary:</span>
+    <span class="rounded-full bg-emerald-500/20 px-2.5 py-0.5 font-semibold text-emerald-300">✓ Verified: {{ verified_count }}</span>
+    <span class="rounded-full bg-rose-500/20 px-2.5 py-0.5 font-semibold text-rose-300">✕ Invalid: {{ invalid_count }}</span>
+    <span class="rounded-full bg-slate-800 px-2.5 py-0.5 font-semibold text-slate-400">Not Set: {{ unconfigured_count }}</span>
+</div>
+{% for service, result in results.items() %}
+    {% set oob = true %}
+    {% include "partials/verify_badge.html" %}
+{% endfor %}

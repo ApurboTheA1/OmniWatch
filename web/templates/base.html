@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{% block title %}OmniWatch{% endblock %}</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+    <link rel="stylesheet" href="/static/app.css" />
+</head>
+<body class="min-h-screen bg-slate-950 text-slate-100 antialiased selection:bg-indigo-500/30">
+    <nav class="sticky top-0 z-40 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur">
+        <div class="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
+            <a href="/" class="flex items-center gap-2.5 text-lg font-bold tracking-tight text-white">
+                <span class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-sm font-black">OW</span>
+                <span>OmniWatch</span>
+            </a>
+            <div class="flex flex-wrap items-center gap-1 sm:gap-2 text-sm font-medium">
+                <a href="/" class="rounded-lg px-3 py-1.5 transition {% if active_page == 'capture' %}bg-slate-800 text-white{% else %}text-slate-400 hover:bg-slate-900 hover:text-slate-100{% endif %}">
+                    Capture
+                </a>
+                <a href="/library" class="rounded-lg px-3 py-1.5 transition {% if active_page == 'library' %}bg-slate-800 text-white{% else %}text-slate-400 hover:bg-slate-900 hover:text-slate-100{% endif %}">
+                    Library
+                </a>
+                <a href="/audit" class="rounded-lg px-3 py-1.5 transition {% if active_page == 'audit' %}bg-slate-800 text-white{% else %}text-slate-400 hover:bg-slate-900 hover:text-slate-100{% endif %}">
+                    Audit
+                </a>
+                <a href="/connections" class="rounded-lg px-3 py-1.5 transition {% if active_page == 'connections' %}bg-slate-800 text-white{% else %}text-slate-400 hover:bg-slate-900 hover:text-slate-100{% endif %}">
+                    Connections
+                </a>
+                <a href="/settings" class="rounded-lg px-3 py-1.5 transition {% if active_page == 'settings' %}bg-slate-800 text-white{% else %}text-slate-400 hover:bg-slate-900 hover:text-slate-100{% endif %}">
+                    Settings
+                </a>
+            </div>
+        </div>
+    </nav>
+
+    <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2"></div>
+
+    <main class="mx-auto max-w-6xl px-4 py-6">
+        {% block content %}{% endblock %}
+    </main>
+
+    <script>
+        function toggleSecretInput(btn) {
+            const wrapper = btn.closest('[data-secret-wrapper]');
+            if (!wrapper) return;
+            const input = wrapper.querySelector('input');
+            if (!input) return;
+            const showing = input.type === 'text';
+            input.type = showing ? 'password' : 'text';
+            btn.textContent = showing ? 'Show' : 'Hide';
+        }
+
+        function showOmniToast(message, tone) {
+            const container = document.getElementById('toast-container');
+            if (!container || !message) return;
+            const el = document.createElement('div');
+            const isError = tone === 'error';
+            el.className = 'rounded-xl border px-4 py-2.5 text-xs font-medium shadow-xl transition ' +
+                (isError
+                    ? 'border-rose-700 bg-rose-950/95 text-rose-200'
+                    : 'border-emerald-700 bg-emerald-950/95 text-emerald-200');
+            el.textContent = message;
+            container.appendChild(el);
+            setTimeout(() => el.remove(), 4000);
+        }
+
+        document.body.addEventListener('showToast', function (evt) {
+            const detail = evt.detail || {};
+            showOmniToast(detail.message || 'Saved.', detail.type || 'success');
+        });
+
+        function toggleOmniTip(btn) {
+            const tip = btn.closest('.omni-tip');
+            if (!tip) return;
+            const wasOpen = tip.classList.contains('is-open');
+            document.querySelectorAll('.omni-tip.is-open').forEach(el => el.classList.remove('is-open'));
+            if (!wasOpen) tip.classList.add('is-open');
+        }
+
+        document.addEventListener('click', function (evt) {
+            if (!evt.target.closest('.omni-tip')) {
+                document.querySelectorAll('.omni-tip.is-open').forEach(el => el.classList.remove('is-open'));
+            }
+        });
+
+        function copyOmniText(text, btn) {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(() => {
+                    if (btn) {
+                        const prev = btn.textContent;
+                        btn.textContent = '✓ Copied';
+                        setTimeout(() => { btn.textContent = prev; }, 1800);
+                    }
+                    showOmniToast('Copied to clipboard!', 'success');
+                });
+            }
+        }
+    </script>
+</body>
+</html>

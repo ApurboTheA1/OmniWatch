@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% block title %}Capture &amp; Queue — OmniWatch{% endblock %}
+
+{% block content %}
+<div class="space-y-8">
+    {% if gemini_missing %}
+    <div class="rounded-2xl border border-amber-700/70 bg-amber-950/35 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div class="space-y-0.5">
+            <h2 class="text-sm font-semibold text-amber-200">⚡ First-Run Setup: Add Your AI Key to Start</h2>
+            <p class="text-xs text-slate-300">
+                <code class="text-amber-300">GEMINI_API_KEY</code> is not configured yet. Add a free Google Gemini key (or set up local Ollama) + your Obsidian path in Connections — all trackers are optional!
+            </p>
+        </div>
+        <a
+            href="/connections"
+            class="shrink-0 inline-flex items-center justify-center rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-amber-400 transition"
+        >
+            Set Up Connections →
+        </a>
+    </div>
+    {% endif %}
+
+    <section class="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 shadow-xl">
+        <div class="mb-4 flex flex-wrap items-start justify-between gap-2">
+            <div>
+                <div class="flex items-center gap-2">
+                    <h1 class="text-xl font-semibold text-white">Capture Recommendations</h1>
+                    <span class="omni-tip">
+                        <button type="button" onclick="toggleOmniTip(this)" aria-label="Supported Capture Inputs" class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-slate-700 bg-slate-800 text-[10px] font-bold text-slate-300 hover:border-indigo-500 hover:text-white">?</button>
+                        <span role="tooltip" class="omni-tip-pop">
+                            <strong>Supported Inputs:</strong> YouTube videos &amp; Shorts, Instagram Reels &amp; posts, TikTok, X/Twitter, Facebook, raw pasted text notes, or uploaded screenshots.
+                        </span>
+                    </span>
+                </div>
+                <p class="text-sm text-slate-400">Paste a YouTube, Shorts, Instagram Reels, TikTok, X, or Facebook link, raw text, or upload a screenshot.</p>
+            </div>
+        </div>
+
+        <form
+            hx-post="/ingest"
+            hx-target="#pending-queue"
+            hx-swap="afterbegin"
+            hx-encoding="multipart/form-data"
+            hx-indicator="#ingest-spinner"
+            class="space-y-4"
+        >
+            <div>
+                <label for="capture-input-text" class="block text-xs font-medium text-slate-300 mb-1.5">
+                    Link or Recommendation Notes
+                </label>
+                <textarea
+                    id="capture-input-text"
+                    name="input_text"
+                    rows="3"
+                    placeholder="https://www.youtube.com/watch?v=... or paste recommendation notes..."
+                    class="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-sm text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                ></textarea>
+            </div>
+
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <label class="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-300 hover:border-slate-600">
+                    <span>Attach Screenshot (optional)</span>
+                    <input type="file" name="screenshot" accept="image/*" class="text-xs text-slate-400 file:mr-2 file:rounded file:border-0 file:bg-slate-800 file:px-2 file:py-1 file:text-xs file:text-slate-200" />
+                </label>
+
+                <button
+                    type="submit"
+                    class="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow hover:bg-indigo-500 transition"
+                >
+                    <span>Extract Media</span>
+                    <span id="ingest-spinner" class="htmx-indicator text-xs text-indigo-200">Analyzing...</span>
+                </button>
+            </div>
+        </form>
+    </section>
+
+    <section class="space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+                <div class="flex items-center gap-2">
+                    <h2 class="text-lg font-semibold text-white">Pending Approval Queue</h2>
+                    <span class="omni-tip">
+                        <button type="button" onclick="toggleOmniTip(this)" aria-label="Creator Consensus and Confidence Badges" class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-slate-700 bg-slate-800 text-[10px] font-bold text-slate-300 hover:border-indigo-500 hover:text-white">?</button>
+                        <span role="tooltip" class="omni-tip-pop">
+                            <strong>Creator Consensus</strong> tracks how many different creators recommend the same title. <strong>Confidence badges</strong> show AI extraction certainty — review or edit media type before clicking <em>Approve &amp; Sync</em>.
+                        </span>
+                    </span>
+                </div>
+                <p class="text-xs text-slate-400">Review extracted titles, confidence badges, and Creator Consensus duplicates before syncing to your Library &amp; trackers.</p>
+            </div>
+            <span class="text-xs text-slate-400">{{ batches|length }} batch(es) waiting</span>
+        </div>
+
+        <div id="pending-queue" class="space-y-4">
+            {% if batches %}
+                {% for batch in batches %}
+                    {% include "partials/approval_card.html" %}
+                {% endfor %}
+            {% else %}
+                <div id="empty-queue-msg" class="rounded-2xl border border-dashed border-slate-800 bg-slate-900/30 p-8 text-center space-y-2">
+                    <p class="text-sm font-medium text-slate-300">No pending batches waiting for approval.</p>
+                    <p class="text-xs text-slate-500">
+                        Paste a YouTube, Shorts, Reels, TikTok, X, or Facebook URL above — or type something like <em>"Watch Severance and read Project Hail Mary"</em> — and click <strong>Extract Media</strong>.
+                    </p>
+                </div>
+            {% endif %}
+        </div>
+    </section>
+</div>
+{% endblock %}

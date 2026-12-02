@@ -1,0 +1,16 @@
+<span
+    id="verify-badge-{{ service }}"
+    {% if oob %}hx-swap-oob="true"{% endif %}
+    {% if result.detail %}title="{{ result.detail }}"{% endif %}
+    class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold {% if result.status == 'verified' %}bg-emerald-500/20 text-emerald-300{% elif result.status == 'invalid' %}bg-rose-500/20 text-rose-300{% elif result.status == 'configured' %}bg-indigo-500/20 text-indigo-300{% else %}bg-slate-800 text-slate-400{% endif %}"
+>
+    {% if result.status == 'verified' %}
+        ✓ Verified{% if result.detail and result.detail.startswith('@') %} ({{ result.detail }}){% elif result.detail and result.detail not in ('OK', '') %} · {{ result.detail }}{% endif %}
+    {% elif result.status == 'invalid' %}
+        ✕ Invalid: {{ result.detail or 'Verification failed' }}
+    {% elif result.status == 'configured' %}
+        {{ result.detail or 'Configured' }}
+    {% else %}
+        Not Set
+    {% endif %}
+</span>

@@ -1,0 +1,61 @@
+/* OmniWatch minimal dark-mode polish & custom scrollbars */
+::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+
+::-webkit-scrollbar-track {
+    background: #020617;
+}
+
+::-webkit-scrollbar-thumb {
+    background: #334155;
+    border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: #475569;
+}
+
+.htmx-indicator {
+    display: none;
+}
+
+.htmx-request .htmx-indicator,
+.htmx-request.htmx-indicator {
+    display: inline-flex;
+}
+
+.omni-tip {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+}
+
+.omni-tip-pop {
+    display: none;
+    position: absolute;
+    left: 50%;
+    bottom: calc(100% + 8px);
+    transform: translateX(-50%);
+    z-index: 60;
+    width: 17rem;
+    max-width: 85vw;
+    border-radius: 0.75rem;
+    border: 1px solid #334155;
+    background: #0f172a;
+    padding: 0.625rem 0.75rem;
+    font-size: 0.75rem;
+    line-height: 1.4;
+    font-weight: 400;
+    color: #e2e8f0;
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.55);
+    pointer-events: none;
+}
+
+.omni-tip:hover .omni-tip-pop,
+.omni-tip:focus-within .omni-tip-pop,
+.omni-tip.is-open .omni-tip-pop {
+    display: block;
+    pointer-events: auto;
+}
