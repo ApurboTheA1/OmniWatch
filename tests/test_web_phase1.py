@@ -138,3 +138,55 @@ def test_web_ui_end_to_end_phase1() -> None:
             assert audit_resp.status_code == 200
             assert "Trakt.tv" in audit_resp.text
             assert "Obsidian Vault" in audit_resp.text
+
+
+@pytest.mark.asyncio
+async def test_analyzer_retries_transient_503_and_falls_back_gemini_model(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio as _asyncio
+    from types import SimpleNamespace
+    from config import settings
+
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-gem-key")
+    monkeypatch.setattr(settings, "GEMINI_MULTIMODAL_MODEL", "gemini-4-hydrogen")
+    monkeypatch.setattr(settings, "GEMINI_TEXT_MODEL", "gemini-3.5-flash-lite")
+
+    calls: list[str] = []
+
+    async def fake_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(_asyncio, "sleep", fake_sleep)
+
+    class _FakeModels:
+        async def generate_content(self, *, model: str, contents: object, config: object) -> SimpleNamespace:
+            _ = contents, config
+            calls.append(model)
+            if model == "gemini-4-hydrogen":
+                raise RuntimeError("503 UNAVAILABLE. This model is currently experiencing high demand.")
+            return SimpleNamespace(
+                text='{"creator":"@rec","items":[{"title":"Dune","media_type":"book","year":1965,"author_or_director":"Frank Herbert","hook":"Classic sci-fi.","confidence":0.95}]}'
+            )
+
+    class _FakeClient:
+        def __init__(self, api_key: str) -> None:
+            _ = api_key
+            self.aio = SimpleNamespace(models=_FakeModels(), files=SimpleNamespace())
+
+    monkeypatch.setattr("ai.analyzer.genai.Client", _FakeClient)
+
+    img = tmp_path / "shot.png"
+    img.write_bytes(b"fake-img")
+    result = await MediaAnalyzer().analyze(text_context="Check out Dune", image_paths=[img])
+
+    assert result.backend_used == "gemini"
+    assert result.items[0].title == "Dune"
+    assert calls == [
+        "gemini-4-hydrogen",
+        "gemini-4-hydrogen",
+        "gemini-4-hydrogen",
+        "gemini-3.5-flash-lite",
+    ]
+    assert not img.exists()

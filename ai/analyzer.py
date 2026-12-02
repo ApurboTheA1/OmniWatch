@@ -97,6 +97,17 @@ def _cleanup_media_files(
             shutil.rmtree(d, ignore_errors=True)
 
 
+def _is_transient_gemini_error(exc: Exception) -> bool:
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if code in (429, 500, 502, 503, 504):
+        return True
+    msg = str(exc).upper()
+    return any(
+        tok in msg
+        for tok in ("503", "429", "UNAVAILABLE", "RESOURCE_EXHAUSTED", "HIGH DEMAND", "OVERLOADED")
+    )
+
+
 class MediaAnalyzer:
     """Multi-backend AI extractor: Gemini primary -> Ollama -> OmniRoute."""
 
@@ -192,17 +203,49 @@ class MediaAnalyzer:
                         )
                     )
 
-            response = await client.aio.models.generate_content(
-                model=model_name,
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=ExtractionPayload,
-                    temperature=0.1,
-                ),
+            candidate_models = [model_name]
+            fallback_model = (settings.GEMINI_TEXT_MODEL or "").strip()
+            if fallback_model and fallback_model not in candidate_models:
+                candidate_models.append(fallback_model)
+
+            gen_config = types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=ExtractionPayload,
+                temperature=0.1,
             )
-            raw_text = response.text or "{}"
-            return ExtractionPayload.model_validate_json(raw_text)
+            last_exc: Exception | None = None
+            for idx, candidate_model in enumerate(candidate_models):
+                for attempt in range(3):
+                    try:
+                        response = await client.aio.models.generate_content(
+                            model=candidate_model,
+                            contents=contents,
+                            config=gen_config,
+                        )
+                        raw_text = response.text or "{}"
+                        return ExtractionPayload.model_validate_json(raw_text)
+                    except Exception as exc:
+                        last_exc = exc
+                        if not _is_transient_gemini_error(exc):
+                            raise
+                        if attempt < 2:
+                            delay = 1.5 * (2**attempt)
+                            logger.warning(
+                                "Gemini model '%s' transient error (attempt %d/3): %s — retrying in %.1fs",
+                                candidate_model,
+                                attempt + 1,
+                                exc,
+                                delay,
+                            )
+                            await asyncio.sleep(delay)
+                if idx + 1 < len(candidate_models):
+                    logger.warning(
+                        "Gemini model '%s' stayed unavailable; falling back to '%s'.",
+                        candidate_model,
+                        candidate_models[idx + 1],
+                    )
+            assert last_exc is not None
+            raise last_exc
         finally:
             if uploaded_file is not None and getattr(uploaded_file, "name", None):
                 try:
