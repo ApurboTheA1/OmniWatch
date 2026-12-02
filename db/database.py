@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS media_ledger (
     recommendation_count INTEGER NOT NULL DEFAULT 1,
     creators_json TEXT NOT NULL DEFAULT '[]',
     hooks_json TEXT NOT NULL DEFAULT '[]',
+    genres_json TEXT NOT NULL DEFAULT '[]',
     source_urls_json TEXT NOT NULL DEFAULT '[]',
     first_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
     last_seen_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -117,6 +118,10 @@ async def init_db(db_path: str | None = None) -> None:
         cols = {row[1] for row in await cur.fetchall()}
         if "target_overrides_json" not in cols:
             await db.execute("ALTER TABLE pending_items ADD COLUMN target_overrides_json TEXT")
+        cur_ledger = await db.execute("PRAGMA table_info(media_ledger)")
+        ledger_cols = {row[1] for row in await cur_ledger.fetchall()}
+        if "genres_json" not in ledger_cols:
+            await db.execute("ALTER TABLE media_ledger ADD COLUMN genres_json TEXT NOT NULL DEFAULT '[]'")
         await db.commit()
 
 

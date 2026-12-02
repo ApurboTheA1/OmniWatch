@@ -133,7 +133,13 @@ def _merge_frontmatter(existing_fm: dict[str, Any], item: dict[str, Any]) -> dic
     if new_providers or merged.get("watch_providers"):
         merged["watch_providers"] = _unique_list(merged.get("watch_providers"), new_providers)
 
-    merged["tags"] = _unique_list(merged.get("tags"), ["omniwatch", media_type] if media_type else ["omniwatch"])
+    new_genres = [str(g).strip() for g in (item.get("genres") or []) if str(g).strip()]
+    if new_genres or merged.get("genres"):
+        merged["genres"] = _unique_list(merged.get("genres"), new_genres)
+
+    genre_tags = [re.sub(r"[^a-z0-9]+", "-", g.lower()).strip("-") for g in new_genres]
+    base_tags = ["omniwatch", media_type] if media_type else ["omniwatch"]
+    merged["tags"] = _unique_list(merged.get("tags"), [*base_tags, *(t for t in genre_tags if t)])
 
     existing_count = int(merged.get("recommendation_count") or 0)
     item_count = int(item.get("recommendation_count") or 1)

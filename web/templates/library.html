@@ -29,8 +29,8 @@
                 type="search"
                 name="q"
                 value="{{ q }}"
-                placeholder="Search title or creator..."
-                class="rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                placeholder="Search title, reason, genre, or vibe (e.g. horror film, short book, detective)..."
+                class="w-full sm:w-80 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
             />
             <label for="library-type" class="sr-only">Media type</label>
             <select
@@ -69,6 +69,34 @@
             {{ label }}
         </button>
         {% endfor %}
+    </div>
+
+    <div class="flex flex-wrap items-center gap-1.5 text-xs">
+        <span class="text-[11px] font-medium text-slate-500 mr-1">Explore by vibe / topic:</span>
+        {% for q_val, label in [
+            ("short book", "Short Books"),
+            ("horror", "Horror"),
+            ("detective", "Detective & Mystery"),
+            ("sci-fi", "Sci-Fi"),
+            ("psychological", "Psychological"),
+            ("thriller", "Thriller"),
+            ("cozy", "Cozy"),
+        ] %}
+        <button
+            type="button"
+            onclick="const inp = document.getElementById('library-q'); if (inp) { inp.value = '{{ q_val }}'; } htmx.ajax('GET', '/library/search?q={{ q_val|urlencode }}&media_type=all', '#library-grid');"
+            class="rounded-full border border-slate-800 bg-slate-950 px-2.5 py-1 text-[11px] text-slate-300 hover:border-amber-500/50 hover:text-amber-200 transition"
+        >
+            {{ label }}
+        </button>
+        {% endfor %}
+        <button
+            type="button"
+            onclick="const inp = document.getElementById('library-q'); if (inp) { inp.value = ''; } const sel = document.getElementById('library-type'); if (sel) { sel.value = 'all'; } htmx.ajax('GET', '/library/search?q=&media_type=all', '#library-grid');"
+            class="rounded-full border border-slate-800 bg-slate-900/60 px-2.5 py-1 text-[11px] text-slate-400 hover:border-slate-700 hover:text-white transition"
+        >
+            Reset
+        </button>
     </div>
 
     <div id="library-grid">

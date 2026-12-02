@@ -30,8 +30,31 @@
                 {% if item.author_or_director %}
                     <p class="text-xs text-slate-400">{{ item.author_or_director }}</p>
                 {% endif %}
+                {% if item.genres %}
+                    <div class="flex flex-wrap gap-1">
+                        {% for g in item.genres[:3] %}
+                            <button
+                                type="button"
+                                onclick="const inp = document.getElementById('library-q'); if (inp) { inp.value = '{{ g }}'; } htmx.ajax('GET', '/library/search?q={{ g|urlencode }}&media_type=all', '#library-grid');"
+                                class="rounded bg-slate-800/80 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-indigo-500/20 hover:text-indigo-200 transition"
+                            >
+                                {{ g }}
+                            </button>
+                        {% endfor %}
+                    </div>
+                {% endif %}
                 {% if item.hooks %}
-                    <p class="text-xs text-slate-300 line-clamp-3">"{{ item.hooks[-1] }}"</p>
+                    <p class="text-xs text-slate-300">"{{ item.hooks[-1] }}"</p>
+                    {% if item.hooks|length > 1 %}
+                    <details class="text-[11px] text-slate-400">
+                        <summary class="cursor-pointer hover:text-indigo-300">All {{ item.hooks|length }} recommendation reasons</summary>
+                        <ul class="mt-1 space-y-1 pl-3 list-disc">
+                            {% for h in item.hooks %}
+                                <li>{{ h }}</li>
+                            {% endfor %}
+                        </ul>
+                    </details>
+                    {% endif %}
                 {% endif %}
             </div>
         </div>

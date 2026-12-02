@@ -300,6 +300,7 @@ class Repository:
                     external_ids=resolved.get("external_ids") or {},
                     creator=creator,
                     hook=item.get("hook"),
+                    genres=resolved.get("genres") or [],
                     source_url=source_url,
                 )
                 await db.execute(
@@ -581,10 +582,12 @@ class Repository:
         external_ids: dict[str, Any] | None = None,
         creator: str | None = None,
         hook: str | None = None,
+        genres: list[str] | None = None,
         source_url: str | None = None,
     ) -> dict[str, Any]:
         canonical_key = make_canonical_key(media_type, title, year)
         norm_input_ids = self._normalize_ext_ids(external_ids)
+        clean_genres = [str(g).strip() for g in (genres or []) if str(g).strip()]
         cur = await db.execute(
             "SELECT * FROM media_ledger WHERE canonical_key = ?",
             (canonical_key,),
@@ -595,6 +598,7 @@ class Repository:
             row = dict(existing)
             creators = json.loads(row["creators_json"])
             hooks = json.loads(row["hooks_json"])
+            existing_genres = json.loads(row.get("genres_json") or "[]")
             urls = json.loads(row["source_urls_json"])
             ext_ids = json.loads(row["external_ids_json"])
 
@@ -602,6 +606,9 @@ class Repository:
                 creators.append(creator)
             if hook and hook not in hooks:
                 hooks.append(hook)
+            for g in clean_genres:
+                if g.lower() not in {eg.lower() for eg in existing_genres}:
+                    existing_genres.append(g)
             if source_url and source_url not in urls:
                 urls.append(source_url)
             if norm_input_ids:
@@ -615,6 +622,7 @@ class Repository:
                     recommendation_count = ?,
                     creators_json = ?,
                     hooks_json = ?,
+                    genres_json = ?,
                     source_urls_json = ?,
                     external_ids_json = ?,
                     poster_url = COALESCE(?, poster_url),
@@ -626,6 +634,7 @@ class Repository:
                     new_count,
                     json.dumps(creators),
                     json.dumps(hooks),
+                    json.dumps(existing_genres),
                     json.dumps(urls),
                     json.dumps(ext_ids),
                     poster_url,
@@ -653,8 +662,8 @@ class Repository:
             """
             INSERT INTO media_ledger
                 (canonical_key, title, media_type, year, author_or_director, poster_url,
-                 external_ids_json, recommendation_count, creators_json, hooks_json, source_urls_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+                 external_ids_json, recommendation_count, creators_json, hooks_json, genres_json, source_urls_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
             """,
             (
                 canonical_key,
@@ -666,6 +675,7 @@ class Repository:
                 json.dumps(ext_ids),
                 json.dumps(creators),
                 json.dumps(hooks),
+                json.dumps(clean_genres),
                 json.dumps(urls),
             ),
         )
@@ -685,6 +695,7 @@ class Repository:
     def _decode_ledger_row(row: dict[str, Any]) -> dict[str, Any]:
         row["creators"] = json.loads(row.get("creators_json") or "[]")
         row["hooks"] = json.loads(row.get("hooks_json") or "[]")
+        row["genres"] = json.loads(row.get("genres_json") or "[]")
         row["source_urls"] = json.loads(row.get("source_urls_json") or "[]")
         row["external_ids"] = json.loads(row.get("external_ids_json") or "{}")
         return row
@@ -713,9 +724,40 @@ class Repository:
             query += " AND media_type = ?"
             params.append(media_type)
         if q.strip():
-            query += " AND (LOWER(title) LIKE ? OR LOWER(COALESCE(author_or_director, '')) LIKE ?)"
-            like_q = f"%{q.strip().lower()}%"
-            params.extend([like_q, like_q])
+            synonym_map: dict[str, tuple[str, ...]] = {
+                "film": ("film", "movie"),
+                "films": ("film", "movie"),
+                "movies": ("movie",),
+                "novel": ("novel", "book"),
+                "novels": ("novel", "book"),
+                "books": ("book",),
+                "show": ("show", "tv"),
+                "shows": ("show", "tv"),
+                "series": ("series", "tv"),
+                "games": ("game",),
+                "comics": ("comic",),
+                "short": ("short", "novella", "quick", "brief", "fast"),
+                "detective": ("detective", "mystery", "crime", "noir", "whodunit"),
+                "scifi": ("sci-fi", "science fiction", "scifi"),
+                "sci-fi": ("sci-fi", "science fiction", "scifi"),
+            }
+            for tok in q.strip().lower().split():
+                variants = synonym_map.get(tok, (tok,))
+                token_clauses: list[str] = []
+                for variant in variants:
+                    like_v = f"%{variant}%"
+                    token_clauses.append(
+                        "("
+                        "LOWER(title) LIKE ? "
+                        "OR LOWER(COALESCE(author_or_director, '')) LIKE ? "
+                        "OR LOWER(COALESCE(hooks_json, '[]')) LIKE ? "
+                        "OR LOWER(COALESCE(genres_json, '[]')) LIKE ? "
+                        "OR LOWER(COALESCE(creators_json, '[]')) LIKE ? "
+                        "OR LOWER(media_type) LIKE ?"
+                        ")"
+                    )
+                    params.extend([like_v, like_v, like_v, like_v, like_v, like_v])
+                query += " AND (" + " OR ".join(token_clauses) + ")"
         query += " ORDER BY recommendation_count DESC, last_seen_at DESC, id DESC"
 
         async with get_db(self.db_path) as db:
