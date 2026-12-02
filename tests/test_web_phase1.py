@@ -220,3 +220,49 @@ async def test_youtube_fast_path_skips_video_download_when_transcript_exists(
     assert res.video_path is None
     assert "Top Sci-Fi Picks" in res.text_context
     assert "Severance" in res.text_context
+
+
+@pytest.mark.asyncio
+async def test_ensure_ollama_running_autostarts_localhost_11434(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+    from ai.analyzer import ensure_ollama_running
+
+    spawned: list[list[str]] = []
+    probe_count = 0
+
+    class _FakeProbeClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            _ = args, kwargs
+
+        async def __aenter__(self) -> _FakeProbeClient:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            _ = args
+
+        async def get(self, _url: str) -> httpx.Response:
+            nonlocal probe_count
+            probe_count += 1
+            if probe_count < 3:
+                raise httpx.ConnectError("connection refused")
+            return httpx.Response(200, json={"data": []})
+
+    def fake_popen(cmd: list[str], **kwargs: object) -> object:
+        _ = kwargs
+        spawned.append(cmd)
+        return object()
+
+    monkeypatch.setattr("ai.analyzer.shutil.which", lambda name: "ollama" if name == "ollama" else None)
+    monkeypatch.setattr("ai.analyzer.subprocess.Popen", fake_popen)
+    monkeypatch.setattr("ai.analyzer.httpx.AsyncClient", _FakeProbeClient)
+
+    started = await ensure_ollama_running("http://127.0.0.1:11434/v1", startup_timeout=2.0)
+    assert started is True
+    assert spawned == [["ollama", "serve"]]
+
+    # Non-standard test ports (like 59999) must not spawn ollama serve
+    spawned.clear()
+    assert await ensure_ollama_running("http://127.0.0.1:59999/v1") is False
+    assert spawned == []

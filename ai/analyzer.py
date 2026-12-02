@@ -7,7 +7,10 @@ import logging
 import mimetypes
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import uuid
+from urllib.parse import urlparse
 
 from google import genai
 from google.genai import types
@@ -108,6 +111,72 @@ def _is_transient_gemini_error(exc: Exception) -> bool:
     )
 
 
+_ollama_launch_lock: asyncio.Lock | None = None
+
+
+def _get_ollama_launch_lock() -> asyncio.Lock:
+    global _ollama_launch_lock
+    if _ollama_launch_lock is None:
+        _ollama_launch_lock = asyncio.Lock()
+    return _ollama_launch_lock
+
+
+async def ensure_ollama_running(base_url: str, *, startup_timeout: float = 10.0) -> bool:
+    """Start `ollama serve` on demand if `base_url` targets local port 11434 and isn't listening."""
+    base = base_url.rstrip("/")
+    parsed = urlparse(base)
+    host = (parsed.hostname or "").lower()
+    if host not in {"127.0.0.1", "localhost", "::1"} or parsed.port not in {None, 11434}:
+        return False
+
+    models_url = f"{base}/models"
+    async with httpx.AsyncClient(timeout=1.0) as probe:
+        try:
+            resp = await probe.get(models_url)
+            if resp.status_code == 200:
+                return True
+        except Exception:
+            pass
+
+        ollama_bin = shutil.which("ollama")
+        if not ollama_bin:
+            return False
+
+        async with _get_ollama_launch_lock():
+            try:
+                resp = await probe.get(models_url)
+                if resp.status_code == 200:
+                    return True
+            except Exception:
+                pass
+
+            popen_kwargs: dict[str, object] = {
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+            }
+            if sys.platform == "win32":
+                popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+            try:
+                subprocess.Popen([ollama_bin, "serve"], **popen_kwargs)  # type: ignore[arg-type]
+            except OSError as exc:
+                logger.warning("Failed to auto-start ollama serve: %s", exc)
+                return False
+
+            deadline = asyncio.get_running_loop().time() + startup_timeout
+            while asyncio.get_running_loop().time() < deadline:
+                try:
+                    resp = await probe.get(models_url)
+                    if resp.status_code == 200:
+                        logger.info("Auto-started local Ollama server at %s", base)
+                        return True
+                except Exception:
+                    pass
+                await asyncio.sleep(0.4)
+    return False
+
+
 class MediaAnalyzer:
     """Multi-backend AI extractor: Gemini primary -> Ollama -> OmniRoute."""
 
@@ -130,6 +199,7 @@ class MediaAnalyzer:
                         return ExtractionResult(**payload.model_dump(), backend_used="gemini")
 
                     if backend == "ollama":
+                        await ensure_ollama_running(settings.OLLAMA_BASE_URL)
                         frames = images
                         if not frames and video_path and video_path.exists():
                             frames = await _extract_keyframes(video_path, max_frames=6)
