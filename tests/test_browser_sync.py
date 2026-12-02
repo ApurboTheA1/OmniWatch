@@ -1298,3 +1298,28 @@ async def test_cdp_login_rejects_foreign_and_prelogin_cookies(
     )
     assert not bg_path.exists()
     assert clear_browser_session("backloggd", sessions_dir=sessions_dir) is False
+
+    # Verify try_open_tab_in_existing_login_browser reuses omniwatch_cdp_port even when DevToolsActivePort is missing
+    from sync.browser_manager import try_open_tab_in_existing_login_browser
+
+    class _ReuseWS:
+        def __init__(self) -> None:
+            self._pending: list[int] = []
+
+        async def __aenter__(self) -> _ReuseWS:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            _ = args
+
+        async def send(self, raw: str) -> None:
+            self._pending.append(json.loads(raw)["id"])
+
+        async def recv(self) -> str:
+            return json.dumps({"id": self._pending.pop(0), "result": {"targetId": "TAB_REUSED"}})
+
+    (sessions_dir / "login_profile").mkdir(parents=True, exist_ok=True)
+    (sessions_dir / "login_profile" / "omniwatch_cdp_port").write_text("9444", encoding="utf-8")
+    monkeypatch.setattr("sync.browser_manager.websockets.connect", lambda *a, **k: _ReuseWS())
+    reused = await try_open_tab_in_existing_login_browser("fable", sessions_dir=sessions_dir)
+    assert reused == (9444, sessions_dir / "fable_state.json", "TAB_REUSED")

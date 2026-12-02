@@ -800,6 +800,25 @@ def sync_sessions_from_cookies_txt(
     return updated_targets
 
 
+_CDP_PORT_FILENAME = "omniwatch_cdp_port"
+
+
+def _read_login_cdp_ports(profile_dir: Path) -> list[int]:
+    ports: list[int] = []
+    for fname in (_CDP_PORT_FILENAME, "DevToolsActivePort"):
+        candidate = profile_dir / fname
+        if not candidate.is_file():
+            continue
+        try:
+            lines = candidate.read_text(encoding="utf-8", errors="ignore").splitlines()
+            port = int(lines[0].strip())
+        except (OSError, IndexError, ValueError):
+            continue
+        if port > 0 and port not in ports:
+            ports.append(port)
+    return ports
+
+
 async def try_open_tab_in_existing_login_browser(
     app_name: str,
     *,
@@ -812,32 +831,28 @@ async def try_open_tab_in_existing_login_browser(
         raise ValueError(f"Unknown browser target: {app_name}")
 
     state_path = session_file_path(key, sessions_dir=sessions_dir)
-    active_port_file = state_path.parent / "login_profile" / "DevToolsActivePort"
-    if not active_port_file.is_file():
-        return None
-    try:
-        lines = active_port_file.read_text(encoding="utf-8", errors="ignore").splitlines()
-        port = int(lines[0].strip())
-    except (OSError, IndexError, ValueError):
-        return None
-    if port <= 0:
+    profile_dir = state_path.parent / "login_profile"
+    ports = _read_login_cdp_ports(profile_dir)
+    if not ports:
         return None
 
     target_url = login_url or LOGIN_URLS[key]
-    try:
-        async with httpx.AsyncClient(timeout=0.8) as client:
-            resp = await client.get(f"http://127.0.0.1:{port}/json/version")
-            if resp.status_code != 200:
-                return None
-            ws_url = str(resp.json().get("webSocketDebuggerUrl") or "").strip()
-        if not ws_url:
-            return None
-        async with websockets.connect(ws_url, open_timeout=2.0) as ws:
-            res = await _cdp_call(ws, 1, "Target.createTarget", {"url": target_url})
-        target_id = str((res.get("result") or {}).get("targetId") or "").strip()
-        return port, state_path, target_id
-    except Exception:
-        return None
+    for port in ports:
+        try:
+            async with httpx.AsyncClient(timeout=0.8) as client:
+                resp = await client.get(f"http://127.0.0.1:{port}/json/version")
+                if resp.status_code != 200:
+                    continue
+                ws_url = str(resp.json().get("webSocketDebuggerUrl") or "").strip()
+            if not ws_url:
+                continue
+            async with websockets.connect(ws_url, open_timeout=2.0) as ws:
+                res = await _cdp_call(ws, 1, "Target.createTarget", {"url": target_url})
+            target_id = str((res.get("result") or {}).get("targetId") or "").strip()
+            return port, state_path, target_id
+        except Exception:
+            continue
+    return None
 
 
 def has_text_selector(tag: str, text: str) -> str:
@@ -1118,16 +1133,28 @@ class BrowserManager:
                         proc_handoff = True
                         connect_deadline = min(connect_deadline, loop.time() + 1.5)
 
-                try:
-                    resp = await probe_client.get(version_url)
-                    if resp.status_code == 200:
-                        data = resp.json() if resp.content else {}
-                        ws_url = str(data.get("webSocketDebuggerUrl") or "").strip()
-                        ready = True
-                        break
-                    last_reason = f"HTTP {resp.status_code}"
-                except Exception as exc:
-                    last_reason = str(exc) or type(exc).__name__
+                probe_ports = [port]
+                if proc_handoff:
+                    for existing_port in _read_login_cdp_ports(resolved_state_path.parent / "login_profile"):
+                        if existing_port not in probe_ports:
+                            probe_ports.append(existing_port)
+
+                for probe_port in probe_ports:
+                    probe_url = f"http://127.0.0.1:{probe_port}/json/version"
+                    try:
+                        resp = await probe_client.get(probe_url)
+                        if resp.status_code == 200:
+                            data = resp.json() if resp.content else {}
+                            ws_url = str(data.get("webSocketDebuggerUrl") or "").strip()
+                            version_url = probe_url
+                            port = probe_port
+                            ready = True
+                            break
+                        last_reason = f"HTTP {resp.status_code}"
+                    except Exception as exc:
+                        last_reason = str(exc) or type(exc).__name__
+                if ready:
+                    break
 
                 await asyncio.sleep(cdp_poll_interval)
 
@@ -1140,6 +1167,15 @@ class BrowserManager:
 
         if not ws_url:
             raise RuntimeError(f"Browser CDP endpoint {version_url} did not advertise webSocketDebuggerUrl.")
+
+        try:
+            await asyncio.to_thread(
+                _atomic_write_text,
+                resolved_state_path.parent / "login_profile" / _CDP_PORT_FILENAME,
+                str(port),
+            )
+        except OSError:
+            pass
 
         req_id = 1
         last_written = ""
