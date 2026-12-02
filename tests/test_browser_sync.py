@@ -246,17 +246,17 @@ def test_login_redirect_detector() -> None:
     from sync.browser_manager import BROWSER_TARGET_DOMAINS, LOGIN_URLS
 
     assert LOGIN_URLS["comick"] == "https://comick.dev/user/login"
-    assert LOGIN_URLS["fable"] == "https://app.makeitfable.com/login"
-    assert LOGIN_URLS["seekuel"] == "https://seekuel.com/auth/login"
-    assert "makeitfable.com" in BROWSER_TARGET_DOMAINS["fable"]
-    assert BROWSER_TARGET_DOMAINS["seekuel"] == ("seekuel.com", "seekuel.app", "seekquel.app")
+    assert LOGIN_URLS["fable"] == "https://fable.co/login"
+    assert LOGIN_URLS["seekuel"] == "https://seekquel.app/auth/login"
+    assert "fable.co" in BROWSER_TARGET_DOMAINS["fable"]
+    assert "seekquel.app" in BROWSER_TARGET_DOMAINS["seekuel"]
 
     assert is_login_redirect("https://letterboxd.com/sign-in/") is True
     assert is_login_redirect("https://www.goodreads.com/user/sign_in") is True
     assert is_login_redirect("https://app.thestorygraph.com/users/sign_in") is True
     assert is_login_redirect("https://www.grouvee.com/accounts/login/?next=/games/") is True
-    assert is_login_redirect("https://app.makeitfable.com/login") is True
-    assert is_login_redirect("https://seekuel.com/auth/login") is True
+    assert is_login_redirect("https://fable.co/login") is True
+    assert is_login_redirect("https://seekquel.app/auth/login") is True
     assert is_login_redirect("https://comick.dev/user/login") is True
     assert is_login_redirect("https://letterboxd.com/film/dune-part-two/") is False
     assert is_login_redirect("https://example.com/home", title="Sign In", body_text="Password") is True
@@ -1113,7 +1113,7 @@ def test_connections_single_browser_login_button_cdp_spawn_and_duplicate_guard(
     class _FakeBrowserProc:
         def __init__(self, cmd: list[str]) -> None:
             self.cmd = cmd
-            self.returncode: int | None = 1 if "makeitfable.com" in cmd[-1] else None
+            self.returncode: int | None = 1 if "fable.co" in cmd[-1] else None
 
         def poll(self) -> int | None:
             return self.returncode

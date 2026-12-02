@@ -44,7 +44,7 @@ async def sync_seekuel_item(
     mgr = browser_manager or get_browser_manager()
     ext = item.get("external_ids") or {}
     query = str(ext.get("isbn_13") or title)
-    search_url = f"https://seekquel.app/search?q={quote_plus(query)}"
+    search_url = f"https://seekquel.app/browse?q={quote_plus(query)}"
 
     try:
         async with mgr.page("seekuel") as page:
@@ -53,7 +53,7 @@ async def sync_seekuel_item(
 
             opened = await click_first_visible(
                 page,
-                ("a[href*='/book/']", "a[href*='/books/']"),
+                ("a[href*='/work/']", "a[href*='/book/']", "a[href*='/books/']"),
             )
             if not opened:
                 raise RuntimeError(f"Book not found on Seekuel: '{title}'")
@@ -69,6 +69,21 @@ async def sync_seekuel_item(
                     "[data-testid='want-to-read']",
                 ),
             )
+            if not added:
+                opened_menu = await click_first_visible(
+                    page,
+                    ("button:has-text('My book')", "button:has-text('Add to library')"),
+                )
+                if opened_menu:
+                    added = await click_first_visible(
+                        page,
+                        (
+                            "button:has-text('Want to Read')",
+                            "button:has-text('Want to read')",
+                            "[role='menuitem']:has-text('Want to read')",
+                            "[role='option']:has-text('Want to read')",
+                        ),
+                    )
             if not added:
                 raise RuntimeError(f"Want to Read button not found on Seekuel for '{title}'")
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Any
@@ -15,6 +16,20 @@ logger = logging.getLogger(__name__)
 
 HARDCOVER_GRAPHQL_URL = "https://api.hardcover.app/v1/graphql"
 HARDCOVER_WANT_TO_READ_STATUS_ID = 1
+
+_hardcover_lock: asyncio.Lock | None = None
+
+
+def _get_hardcover_lock() -> asyncio.Lock:
+    global _hardcover_lock
+    if _hardcover_lock is None:
+        _hardcover_lock = asyncio.Lock()
+    return _hardcover_lock
+
+
+def _is_retryable_hardcover_error(msg: str) -> bool:
+    upper = msg.upper()
+    return "429" in upper or "TOO MANY REQUESTS" in upper or "UNIQUEVIOLATION" in upper or "INDEX_USER_BOOKS_ON_USER_STATUS_POSITION" in upper
 
 HARDCOVER_ME_LISTS_QUERY = """
 query {
@@ -269,7 +284,7 @@ async def sync_hardcover_item(
     reason_note = format_hook_note(item)
     target_list = str(item.get("target_list") or "").strip()
 
-    async def _perform(http: httpx.AsyncClient) -> SyncTargetResult:
+    async def _perform_once(http: httpx.AsyncClient) -> SyncTargetResult:
         headers = {
             "Authorization": f"Bearer {tok}",
             "Content-Type": "application/json",
@@ -346,6 +361,22 @@ async def sync_hardcover_item(
             media_type=media_type,
             extra={"book_id": book_id, "lists": synced_lists},
         )
+
+    async def _perform(http: httpx.AsyncClient) -> SyncTargetResult:
+        async with _get_hardcover_lock():
+            last_exc: Exception | None = None
+            for attempt in range(3):
+                try:
+                    res = await _perform_once(http)
+                    await asyncio.sleep(0.45)
+                    return res
+                except Exception as exc:
+                    last_exc = exc
+                    if not _is_retryable_hardcover_error(str(exc)) or attempt == 2:
+                        raise
+                    await asyncio.sleep(1.2 * (attempt + 1))
+            assert last_exc is not None
+            raise last_exc
 
     if client is not None:
         return await _perform(client)

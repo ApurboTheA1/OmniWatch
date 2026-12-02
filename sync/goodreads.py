@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 from urllib.parse import quote_plus
+
+import httpx
 
 from config import settings
 from db.repository import Repository
@@ -13,6 +16,8 @@ from sync.browser_manager import (
     click_first_visible,
     get_browser_manager,
     has_text_selector,
+    is_login_redirect,
+    load_session_cookies,
     preflight_browser_target,
     resolve_mirror_flag,
 )
@@ -22,6 +27,69 @@ logger = logging.getLogger(__name__)
 
 GOODREADS_SUPPORTED_MEDIA = {"book"}
 GOODREADS_CSV_FIELDS = ["Title", "Author", "ISBN13", "Exclusive Shelf", "Bookshelves", "My Review"]
+_GOODREADS_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+_GOODREADS_BOOK_ID_RE = re.compile(r"/book/show/(\d+)")
+_GOODREADS_CSRF_RE = re.compile(r'name="csrf-token"\s+content="([^"]+)"')
+
+
+async def _sync_goodreads_http(
+    *,
+    query: str,
+    shelves: list[str],
+    cookies: dict[str, str],
+) -> list[str]:
+    cookie_hdr = "; ".join(f"{k}={v}" for k, v in cookies.items())
+    base_headers = {
+        "Cookie": cookie_hdr,
+        "User-Agent": _GOODREADS_UA,
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as http:
+        home_resp = await http.get("https://www.goodreads.com/", headers=base_headers)
+        if is_login_redirect(str(home_resp.url)):
+            raise SessionExpiredError("Goodreads session expired")
+        home_resp.raise_for_status()
+        csrf_match = _GOODREADS_CSRF_RE.search(home_resp.text)
+        if not csrf_match:
+            raise SessionExpiredError("Goodreads CSRF token missing (session expired)")
+        csrf = csrf_match.group(1)
+
+        search_resp = await http.get(
+            "https://www.goodreads.com/search",
+            params={"q": query},
+            headers=base_headers,
+        )
+        if is_login_redirect(str(search_resp.url)):
+            raise SessionExpiredError("Goodreads session expired during search")
+        search_resp.raise_for_status()
+        book_match = _GOODREADS_BOOK_ID_RE.search(search_resp.text)
+        if not book_match:
+            raise RuntimeError(f"Book not found on Goodreads HTTP search: '{query}'")
+        book_id = book_match.group(1)
+
+        post_headers = {
+            **base_headers,
+            "X-CSRF-Token": csrf,
+            "X-Requested-With": "XMLHttpRequest",
+            "Referer": f"https://www.goodreads.com/book/show/{book_id}",
+        }
+        added: list[str] = []
+        for shelf in ["to-read", *shelves]:
+            resp = await http.post(
+                "https://www.goodreads.com/shelf/add_to_shelf",
+                data={"name": shelf, "book_id": book_id, "a": "add"},
+                headers=post_headers,
+            )
+            if is_login_redirect(str(resp.url)):
+                raise SessionExpiredError("Goodreads session expired during shelf POST")
+            if resp.status_code in {401, 403}:
+                raise SessionExpiredError(f"Goodreads HTTP {resp.status_code} during shelf POST")
+            resp.raise_for_status()
+            added.append("Want to Read" if shelf == "to-read" else shelf)
+        return added
 
 
 async def _write_goodreads_csv(item: dict[str, Any], *, shelves: list[str]) -> str:
@@ -106,11 +174,55 @@ async def sync_goodreads_item(
     ext = item.get("external_ids") or {}
     query = str(ext.get("isbn_13") or title)
     search_url = f"https://www.goodreads.com/search?q={quote_plus(query)}"
+    sessions_dir = mgr.session_path("goodreads").parent
+    cookies = load_session_cookies("goodreads", sessions_dir=sessions_dir)
+
+    if cookies:
+        try:
+            synced_http = await _sync_goodreads_http(
+                query=query,
+                shelves=extra_shelves,
+                cookies=cookies,
+            )
+            return SyncTargetResult(
+                target="goodreads",
+                status="synced",
+                detail=f"Added to {', '.join(synced_http)} (HTTP)",
+                item_title=title,
+                media_type=media_type,
+                extra={"shelves": synced_http, "method": "http"},
+            )
+        except SessionExpiredError as exc:
+            csv_path = await _write_goodreads_csv(item, shelves=extra_shelves)
+            return SyncTargetResult(
+                target="goodreads",
+                status="pending_retry",
+                detail=f"{exc} (CSV fallback saved: {csv_path})",
+                item_title=title,
+                media_type=media_type,
+                extra={"csv_fallback": csv_path},
+            )
+        except Exception as http_exc:
+            logger.debug("Goodreads HTTP path fell back to Playwright: %s", http_exc)
 
     try:
         async with mgr.page("goodreads") as page:
-            await page.goto(search_url, wait_until="domcontentloaded")
+            resp = await page.goto(search_url, wait_until="domcontentloaded")
             await mgr.assert_authenticated(page, "goodreads")
+            status = getattr(resp, "status", None)
+            body_text = ""
+            try:
+                body_text = (await page.locator("body").inner_text(timeout=2000)).strip()
+            except Exception:
+                body_text = ""
+            has_results = (
+                await page.locator("a.bookTitle").count() > 0
+                or await page.locator("a[href*='/book/show/']").count() > 0
+            )
+            if status == 202 or (status is not None and not body_text and not has_results):
+                raise SessionExpiredError(
+                    "Goodreads WAF blocked headless search; import the CSV fallback at goodreads.com/review/import"
+                )
 
             opened = await click_first_visible(
                 page,

@@ -14,6 +14,14 @@ TMDB_BASE_URL = "https://api.themoviedb.org/3"
 TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p/w500"
 
 
+def _tmdb_auth(api_key: str) -> tuple[dict[str, str], dict[str, str]]:
+    """Return TMDB request headers and query parameters for an API key or v4 bearer token."""
+    key = api_key.strip()
+    if key.startswith("eyJ"):
+        return {"Authorization": f"Bearer {key}", "Accept": "application/json"}, {}
+    return {}, {"api_key": key}
+
+
 def _extract_year(date_str: str | None) -> int | None:
     if not date_str or len(date_str) < 4:
         return None
@@ -55,9 +63,11 @@ async def _fetch_watch_providers(
     region: str,
 ) -> list[str]:
     try:
+        headers, params = _tmdb_auth(api_key)
         resp = await client.get(
             f"{TMDB_BASE_URL}/{kind}/{tmdb_id}/watch/providers",
-            params={"api_key": api_key},
+            headers=headers,
+            params=params,
         )
         resp.raise_for_status()
         payload = resp.json()
@@ -84,9 +94,11 @@ async def _fetch_external_ids(
     api_key: str,
 ) -> dict[str, Any]:
     try:
+        headers, params = _tmdb_auth(api_key)
         resp = await client.get(
             f"{TMDB_BASE_URL}/{kind}/{tmdb_id}/external_ids",
-            params={"api_key": api_key},
+            headers=headers,
+            params=params,
         )
         resp.raise_for_status()
         data = resp.json()
@@ -120,11 +132,12 @@ async def resolve_tmdb(
     kind = "tv" if is_tv else "movie"
 
     async def _run(http: httpx.AsyncClient) -> ResolvedMetadata | None:
-        search_params: dict[str, Any] = {"api_key": key, "query": title}
+        auth_headers, auth_params = _tmdb_auth(key)
+        search_params: dict[str, Any] = {**auth_params, "query": title}
         if year:
             search_params["first_air_date_year" if is_tv else "year"] = year
 
-        resp = await http.get(f"{TMDB_BASE_URL}/search/{kind}", params=search_params)
+        resp = await http.get(f"{TMDB_BASE_URL}/search/{kind}", headers=auth_headers, params=search_params)
         resp.raise_for_status()
         results = resp.json().get("results") or []
 
@@ -132,7 +145,8 @@ async def resolve_tmdb(
         if not results and year:
             resp = await http.get(
                 f"{TMDB_BASE_URL}/search/{kind}",
-                params={"api_key": key, "query": title},
+                headers=auth_headers,
+                params={**auth_params, "query": title},
             )
             resp.raise_for_status()
             results = resp.json().get("results") or []

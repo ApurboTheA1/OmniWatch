@@ -34,7 +34,7 @@ LOGIN_URLS: dict[str, str] = {
     "letterboxd": "https://letterboxd.com/sign-in/",
     "goodreads": "https://www.goodreads.com/user/sign_in",
     "storygraph": "https://app.thestorygraph.com/users/sign_in",
-    "fable": "https://app.makeitfable.com/login",
+    "fable": "https://fable.co/login",
     "seekuel": "https://seekquel.app/auth/login",
     "grouvee": "https://www.grouvee.com/accounts/login/",
     "backloggd": "https://backloggd.com/users/sign_in/",
@@ -46,8 +46,8 @@ BROWSER_TARGET_DOMAINS: dict[str, tuple[str, ...]] = {
     "letterboxd": ("letterboxd.com",),
     "goodreads": ("goodreads.com",),
     "storygraph": ("thestorygraph.com",),
-    "fable": ("makeitfable.com", "fable.co"),
-    "seekuel": ("seekquel.app",),
+    "fable": ("fable.co", "makeitfable.com"),
+    "seekuel": ("seekquel.app", "seekuel.app", "seekuel.com"),
     "grouvee": ("grouvee.com",),
     "backloggd": ("backloggd.com",),
     "comick": ("comick.dev", "comick.io"),
@@ -423,7 +423,7 @@ _EXPLICIT_AUTH_COOKIES: dict[str, frozenset[str]] = {
 _SESSION_HTTP_CHECK_URLS: dict[str, str] = {
     "backloggd": "https://backloggd.com/users/edit/",
     "goodreads": "https://www.goodreads.com/user/edit",
-    "fable": "https://app.makeitfable.com/",
+    "fable": "https://fable.co/",
 }
 
 _AUTH_FLOW_PATH_FRAGMENTS: tuple[str, ...] = (
@@ -520,8 +520,6 @@ def filter_authenticated_cookies(
 
 def _has_origin_auth_token(app_name: str, state_data: Mapping[str, Any]) -> bool:
     key = app_name.strip().lower()
-    if key != "seekuel":
-        return False
     domains = BROWSER_TARGET_DOMAINS.get(key, ())
     for origin_entry in state_data.get("origins") or []:
         if not isinstance(origin_entry, Mapping):
@@ -532,7 +530,9 @@ def _has_origin_auth_token(app_name: str, state_data: Mapping[str, Any]) -> bool
         for item in origin_entry.get("localStorage") or []:
             if not isinstance(item, Mapping):
                 continue
-            if str(item.get("name") or "").strip().lower() == "auth_token" and str(item.get("value") or "").strip():
+            name = str(item.get("name") or "").strip().lower()
+            is_auth_entry = any(marker in name for marker in ("auth", "token", "session", "jwt", "access"))
+            if is_auth_entry and str(item.get("value") or "").strip():
                 return True
     return False
 
@@ -710,8 +710,13 @@ async def _cdp_call(
     req_id: int,
     method: str,
     params: dict[str, Any] | None = None,
+    *,
+    session_id: str | None = None,
 ) -> dict[str, Any]:
-    await ws.send(json.dumps({"id": req_id, "method": method, "params": params or {}}))
+    payload: dict[str, Any] = {"id": req_id, "method": method, "params": params or {}}
+    if session_id:
+        payload["sessionId"] = session_id
+    await ws.send(json.dumps(payload))
     while True:
         raw_msg = await ws.recv()
         if isinstance(raw_msg, bytes):
@@ -964,10 +969,13 @@ class BrowserManager:
                 return self._browser
 
             self._playwright = await async_playwright().start()
-            launch_kwargs = build_chromium_launch_kwargs(
-                headless=True,
-                executable_path=self._executable_path,
-            )
+            launch_kwargs: dict[str, Any] = {
+                "headless": True,
+                "args": list(CLEAN_CHROMIUM_ARGS),
+            }
+            configured_executable = (self._executable_path or settings.BROWSER_EXECUTABLE_PATH).strip()
+            if configured_executable:
+                launch_kwargs["executable_path"] = str(_expand_env_path(configured_executable, os.environ))
             self._browser = await self._playwright.chromium.launch(**launch_kwargs)
             self._owns_browser = True
             return self._browser
@@ -1189,35 +1197,42 @@ class BrowserManager:
         saw_authenticated_page = False
         saw_tracked_tab = False
         explicit_auth_only = key in _EXPLICIT_AUTH_COOKIES
+        auto_tracked_target = False
+        localstorage_sessions: dict[str, str] = {}
 
         try:
             async with websockets.connect(ws_url, open_timeout=5.0, max_size=16 * 1024 * 1024) as ws:
-                async def _check_targets() -> tuple[bool, bool]:
-                    """Return (targets_ok, tracked_tab_closed)."""
+                async def _check_targets() -> tuple[bool, bool, list[Mapping[str, Any]]]:
+                    """Return (targets_ok, tracked_tab_closed, matching_pages)."""
                     nonlocal req_id, saw_relevant_tabs, saw_authenticated_page, saw_tracked_tab
+                    nonlocal tracked_target_id, auto_tracked_target
                     req_id += 1
                     try:
                         t_res = await _cdp_call(ws, req_id, "Target.getTargets")
                     except Exception:
-                        return False, False
+                        return False, False, []
                     if t_res.get("error"):
-                        return False, False
+                        return False, False, []
                     target_infos = (t_res.get("result") or {}).get("targetInfos")
                     if not isinstance(target_infos, list):
-                        return False, False
+                        return False, False, []
 
                     pages = [t for t in target_infos if isinstance(t, Mapping) and t.get("type") == "page"]
+                    matching_domain_pages = [
+                        t for t in pages
+                        if _domain_matches(urlparse(str(t.get("url") or "")).hostname or "", target_domains)
+                    ]
                     if tracked_target_id:
-                        tracked = [
-                            t
-                            for t in pages
-                            if str(t.get("targetId") or "") == tracked_target_id
-                            or str(t.get("openerId") or "") == tracked_target_id
-                        ]
+                        tracked = [t for t in pages if str(t.get("targetId") or "") == tracked_target_id]
+                        if tracked_target_id and not auto_tracked_target:
+                            tracked.extend(
+                                t for t in pages
+                                if str(t.get("openerId") or "") == tracked_target_id and t not in tracked
+                            )
                         if tracked:
                             saw_tracked_tab = True
                         elif saw_tracked_tab:
-                            return True, True
+                            return True, True, matching_domain_pages
                         relevant = tracked
                     else:
                         relevant = [
@@ -1228,6 +1243,12 @@ class BrowserManager:
                                 target_domains,
                             )
                         ]
+                        if relevant and not reused_existing:
+                            tracked_target_id = str(relevant[0].get("targetId") or "")
+                            auto_tracked_target = bool(tracked_target_id)
+                            if auto_tracked_target:
+                                relevant = [relevant[0]]
+                                saw_tracked_tab = True
 
                     if relevant:
                         saw_relevant_tabs = True
@@ -1241,15 +1262,82 @@ class BrowserManager:
                             ):
                                 saw_authenticated_page = True
                                 break
-                    return True, False
+                    return True, False, matching_domain_pages
+
+                async def _snapshot_local_storage(
+                    pages: list[Mapping[str, Any]],
+                ) -> list[dict[str, Any]]:
+                    nonlocal req_id
+                    origins: dict[str, dict[str, str]] = {}
+                    for page in pages:
+                        page_url = str(page.get("url") or "")
+                        parsed_url = urlparse(page_url)
+                        if not _domain_matches(parsed_url.hostname or "", target_domains):
+                            continue
+                        target_id = str(page.get("targetId") or "")
+                        origin = f"{parsed_url.scheme}://{parsed_url.netloc}"
+                        if not target_id or not parsed_url.scheme or not parsed_url.netloc:
+                            continue
+                        try:
+                            session_id = localstorage_sessions.get(target_id)
+                            if not session_id:
+                                req_id += 1
+                                attached = await _cdp_call(
+                                    ws,
+                                    req_id,
+                                    "Target.attachToTarget",
+                                    {"targetId": target_id, "flatten": True},
+                                )
+                                session_id = str((attached.get("result") or {}).get("sessionId") or "")
+                                if not session_id:
+                                    continue
+                                localstorage_sessions[target_id] = session_id
+                            req_id += 1
+                            evaluated = await _cdp_call(
+                                ws,
+                                req_id,
+                                "Runtime.evaluate",
+                                {
+                                    "expression": "Object.entries(window.localStorage).map(([name, value]) => ({name, value}))",
+                                    "returnByValue": True,
+                                },
+                                session_id=session_id,
+                            )
+                        except Exception as exc:
+                            logger.warning(
+                                "CDP localStorage snapshot failed for %s target %s: %s",
+                                key,
+                                target_id,
+                                exc,
+                            )
+                            continue
+                        value = ((evaluated.get("result") or {}).get("result") or {}).get("value")
+                        if not isinstance(value, list):
+                            continue
+                        target_storage = origins.setdefault(origin, {})
+                        for item in value:
+                            if not isinstance(item, Mapping) or item.get("name") is None or item.get("value") is None:
+                                continue
+                            target_storage[str(item["name"])] = str(item["value"])
+                    return [
+                        {
+                            "origin": origin,
+                            "localStorage": [
+                                {"name": name, "value": value}
+                                for name, value in storage.items()
+                            ],
+                        }
+                        for origin, storage in origins.items()
+                    ]
 
                 async def _snapshot_cookies(*, require_page_left_login: bool = True) -> bool:
                     nonlocal req_id, last_written, last_rejected
-                    targets_ok, tab_closed = await _check_targets()
+                    targets_ok, tab_closed, matching_pages = await _check_targets()
                     req_id += 1
                     res = await _cdp_call(ws, req_id, "Storage.getCookies")
                     cdp_cookies = (res.get("result") or {}).get("cookies") or []
                     state_payload = cdp_cookies_to_storage_state(cdp_cookies, domains=target_domains)
+                    state_payload["origins"] = await _snapshot_local_storage(matching_pages)
                     if not is_authenticated_storage_state(key, state_payload, require_cookies=True):
                         return tab_closed
 

@@ -13,6 +13,7 @@
     <div class="flex items-start justify-between gap-2">
         <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-1.5">
+                {{ icon_svg(card.key, 18) }}
                 <h3 class="text-sm font-semibold text-white">{{ card.name }}</h3>
                 <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold {% if card.requirement == 'Required' %}bg-amber-500/20 text-amber-300{% elif card.requirement == 'Recommended' %}bg-sky-500/20 text-sky-300{% else %}bg-slate-800 text-slate-400{% endif %}">
                     {{ card.requirement or 'Optional' }}
@@ -168,13 +169,29 @@
                     href="/auth/{{ card.key }}/start"
                     target="_blank"
                     rel="noopener"
+                    onclick="trackOAuthProvider('{{ card.key }}')"
                     class="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 transition"
                 >
                     Connect Account
                 </a>
                 {% endif %}
+                {% if card.key == 'trakt' %}
+                <button
+                    type="button"
+                    hx-post="/auth/trakt/device/start"
+                    hx-target="#trakt-device-status"
+                    hx-swap="outerHTML"
+                    hx-disabled-elt="this"
+                    class="rounded-lg border border-indigo-700 bg-indigo-950/60 px-3 py-1.5 text-xs font-semibold text-indigo-200 hover:bg-indigo-900/60 transition"
+                >
+                    Connect via Device Code
+                </button>
+                {% endif %}
             </div>
         </form>
+        {% if card.key == 'trakt' %}
+        <div id="trakt-device-status"></div>
+        {% endif %}
         {% endif %}
 
         {% if card.supports_password_grant or card.show_code_fallback %}

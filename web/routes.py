@@ -49,11 +49,13 @@ from sync.browser_manager import (
 )
 from web.auth_routes import perform_nuvio_login
 from web.credential_verifier import VERIFIABLE_SERVICES, verify_all_services, verify_service
+from web.icons import icon_svg
 
 logger = logging.getLogger(__name__)
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+templates.env.globals["icon_svg"] = icon_svg
 
 router = APIRouter()
 
@@ -723,6 +725,14 @@ async def _build_connections_context(request: Request, repo: Repository) -> dict
     )
 
     trakt_connected = bool((await repo.get_setting("trakt_access_token", "") or "").strip())
+    raw_nuvio_profiles = await repo.get_setting("nuvio_profiles_json", "[]") or "[]"
+    try:
+        nuvio_profiles = json.loads(raw_nuvio_profiles)
+    except json.JSONDecodeError:
+        logger.warning("Ignoring invalid cached Nuvio profile data")
+        nuvio_profiles = []
+    if not isinstance(nuvio_profiles, list):
+        nuvio_profiles = []
     mal_connected = bool((await repo.get_setting("mal_access_token", "") or "").strip())
     anilist_connected = bool((await repo.get_setting("anilist_access_token", "") or "").strip())
     simkl_connected = bool((await repo.get_setting("simkl_access_token", "") or "").strip())
@@ -748,17 +758,17 @@ async def _build_connections_context(request: Request, repo: Repository) -> dict
             "help_steps": [
                 "Open Trakt New API Application and name your app (e.g. OmniWatch).",
                 "Copy the Redirect URI shown below and paste it into Trakt's Redirect URI box.",
-                "Copy Client ID & Client Secret here, click Save, then click Connect Account.",
+                "Copy the Client ID (and Client Secret if your app has one), click Save, then click Connect Account.",
             ],
             "connected": trakt_connected,
             "initial_badge": _initial_verify_badge(
-                trakt_connected or bool(settings.TRAKT_CLIENT_ID.strip() and settings.TRAKT_CLIENT_SECRET.strip()),
+                trakt_connected or bool(settings.TRAKT_CLIENT_ID.strip()),
                 label="Connected" if trakt_connected else "Credentials Saved",
             ),
             "supports_password_grant": False,
             "env_fields": [
                 {"key": "TRAKT_CLIENT_ID", "label": "Trakt Client ID", "value": settings.TRAKT_CLIENT_ID, "secret": False},
-                {"key": "TRAKT_CLIENT_SECRET", "label": "Trakt Client Secret", "value": settings.TRAKT_CLIENT_SECRET, "secret": True},
+                {"key": "TRAKT_CLIENT_SECRET", "label": "Trakt Client Secret (optional for PKCE apps)", "value": settings.TRAKT_CLIENT_SECRET, "secret": True},
             ],
         },
         {
@@ -916,6 +926,7 @@ async def _build_connections_context(request: Request, repo: Repository) -> dict
         "cookies_preview": cookies_preview,
         "direct_status": direct_status,
         "direct_badges": direct_badges,
+        "nuvio_profiles": nuvio_profiles,
         "oauth_cards": oauth_cards,
         "browser_cards": browser_cards,
         "browser_detected_executable": find_browser_executable() or "",
@@ -1350,6 +1361,15 @@ async def save_connections_env(request: Request) -> HTMLResponse:
     )
     if "HARDCOVER_API_TOKEN" in updates:
         await repo.set_setting("hardcover_api_token", updates["HARDCOVER_API_TOKEN"])
+
+    if "BROWSER_EXECUTABLE_PATH" in updates:
+        active_executable = find_browser_executable() or "Patchright Bundled Chromium (fallback)"
+        status_html = (
+            '<span id="browser-env-active" class="text-[11px] text-slate-400">'
+            f'Active: <code class="text-indigo-300">{html.escape(active_executable)}</code></span>'
+        )
+        msg = "Saved browser executable path."
+        return HTMLResponse(status_html, headers=_toast_headers(msg, "success"))
 
     verify_key = (
         request.query_params.get("verify")

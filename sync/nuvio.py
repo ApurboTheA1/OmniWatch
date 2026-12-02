@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 
-from config import settings
+from config import settings, update_env_values
 from db.repository import Repository
 from resolvers.id_bridge import ensure_imdb_id, get_bridged_ids
 from sync.models import SyncTargetResult, format_hook_note
@@ -101,7 +101,21 @@ async def login_nuvio(
         },
         json_body={"email": email.strip(), "password": password},
     )
-    resp.raise_for_status()
+    if resp.status_code >= 400:
+        try:
+            error_data = resp.json()
+        except ValueError:
+            error_data = {}
+        detail = ""
+        if isinstance(error_data, dict):
+            for key in ("error_description", "msg", "message", "error"):
+                value = error_data.get(key)
+                if value:
+                    detail = str(value).strip()
+                    break
+        if not detail:
+            detail = resp.text.strip() or f"HTTP {resp.status_code}"
+        raise ValueError(f"Nuvio login failed: {detail}")
     data = resp.json()
     session_obj = data.get("session") if isinstance(data.get("session"), dict) else {}
     access_token = str(
@@ -116,6 +130,93 @@ async def login_nuvio(
         or ""
     ).strip()
     return access_token, refresh_token, used_base
+
+
+async def refresh_nuvio_token(
+    http: httpx.AsyncClient,
+    *,
+    repo: Repository | None = None,
+    api_url: str | None = None,
+) -> str | None:
+    """Refresh and persist Nuvio's rotating Supabase access/refresh tokens."""
+    if repo is None:
+        return None
+    refresh_token = (await repo.get_setting("nuvio_refresh_token", "") or "").strip()
+    if not refresh_token:
+        return None
+
+    resp, used_base = await nuvio_request_with_fallback(
+        http,
+        "POST",
+        "/auth/v1/token?grant_type=refresh_token",
+        api_url=api_url,
+        headers={
+            "apikey": NUVIO_PUBLIC_API_KEY,
+            "Content-Type": "application/json",
+        },
+        json_body={"refresh_token": refresh_token},
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    session_obj = data.get("session") if isinstance(data.get("session"), dict) else {}
+    access_token = str(
+        data.get("access_token")
+        or session_obj.get("access_token")
+        or ""
+    ).strip()
+    rotated_refresh_token = str(
+        data.get("refresh_token")
+        or session_obj.get("refresh_token")
+        or refresh_token
+    ).strip()
+    if not access_token:
+        raise ValueError("Nuvio token refresh did not return an access_token.")
+
+    await repo.set_setting("nuvio_access_token", access_token)
+    if rotated_refresh_token:
+        await repo.set_setting("nuvio_refresh_token", rotated_refresh_token)
+    update_env_values({"NUVIO_API_TOKEN": access_token})
+    logger.info("Refreshed Nuvio token using %s", used_base)
+    return access_token
+
+
+async def fetch_nuvio_profiles(
+    http: httpx.AsyncClient,
+    token: str,
+    *,
+    api_url: str | None = None,
+) -> list[dict[str, Any]]:
+    """Fetch and normalize Nuvio's six profile slots."""
+    resp, _ = await nuvio_request_with_fallback(
+        http,
+        "POST",
+        "/rest/v1/rpc/sync_pull_profiles",
+        api_url=api_url,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "apikey": NUVIO_PUBLIC_API_KEY,
+            "Content-Type": "application/json",
+        },
+        json_body={},
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    if isinstance(data, dict):
+        data = data.get("profiles") or data.get("data") or []
+    profiles: list[dict[str, Any]] = []
+    if not isinstance(data, list):
+        return profiles
+    for profile in data:
+        if not isinstance(profile, dict):
+            continue
+        try:
+            profile_index = int(profile.get("profile_index"))
+        except (TypeError, ValueError):
+            continue
+        name = str(profile.get("name") or "").strip()
+        if 1 <= profile_index <= 6 and name:
+            profiles.append({"profile_index": profile_index, "name": name})
+    return profiles
 
 
 def _nuvio_type(item: dict[str, Any]) -> str:
@@ -219,7 +320,7 @@ async def sync_nuvio_item(
             "p_items": [{k: v for k, v in rpc_item.items() if v is not None}],
             "p_origin_client_id": "omniwatch",
         }
-        resp, _ = await nuvio_request_with_fallback(
+        resp, used_base = await nuvio_request_with_fallback(
             http,
             "POST",
             "/rest/v1/rpc/sync_push_library_items",
@@ -232,6 +333,28 @@ async def sync_nuvio_item(
             },
             json_body=payload,
         )
+        request_token = token
+        if resp.status_code == 401 and repo is not None:
+            refreshed_token = await refresh_nuvio_token(
+                http,
+                repo=repo,
+                api_url=used_base,
+            )
+            if refreshed_token:
+                request_token = refreshed_token
+                resp, _ = await nuvio_request_with_fallback(
+                    http,
+                    "POST",
+                    "/rest/v1/rpc/sync_push_library_items",
+                    api_url=used_base,
+                    headers={
+                        "Authorization": f"Bearer {request_token}",
+                        "apikey": NUVIO_PUBLIC_API_KEY,
+                        "Content-Type": "application/json",
+                        "X-Nuvio-Profile": profile_id,
+                    },
+                    json_body=payload,
+                )
         resp.raise_for_status()
         return SyncTargetResult(
             target="nuvio",

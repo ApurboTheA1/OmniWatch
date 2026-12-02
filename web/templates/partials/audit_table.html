@@ -14,7 +14,7 @@
             <tbody class="divide-y divide-slate-800/70">
                 {% for row in target_rows %}
                 <tr class="hover:bg-slate-900/40">
-                    <td class="px-4 py-3 font-medium text-white">{{ row.name }} <span class="text-xs text-slate-500">({{ row.key }})</span></td>
+                    <td class="px-4 py-3 font-medium text-white"><span class="inline-flex items-center gap-2">{{ icon_svg(row.key, 16) }}<span>{{ row.name }}</span> <span class="text-xs text-slate-500">({{ row.key }})</span></span></td>
                     <td class="px-4 py-3 text-xs text-slate-300">{{ row.media }}</td>
                     <td class="px-4 py-3 text-xs text-slate-400">{{ row.method }}</td>
                     <td class="px-4 py-3">

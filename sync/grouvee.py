@@ -135,7 +135,10 @@ async def _sync_grouvee_playwright(
         await page.goto(search_url, wait_until="domcontentloaded")
         await mgr.assert_authenticated(page, "grouvee")
 
-        opened = await click_first_visible(page, ("a[href*='/games/']",))
+        opened = await click_first_visible(
+            page,
+            ("a[href*='/games/'][href*='-']", "a[href*='/games/']"),
+        )
         if not opened:
             raise RuntimeError(f"Game not found on Grouvee: '{title}'")
 
@@ -152,6 +155,30 @@ async def _sync_grouvee_playwright(
                     has_text_selector("label", shelf),
                 ),
             )
+            if not clicked and shelf.lower() == "wishlist":
+                add_menu = await click_first_visible(
+                    page,
+                    ("button:has-text('Add to Shelf')", "a:has-text('Add to Shelf')"),
+                )
+                if add_menu:
+                    clicked = await click_first_visible(
+                        page,
+                        (
+                            has_text_selector("button", shelf),
+                            has_text_selector("a", shelf),
+                            has_text_selector("label", shelf),
+                        ),
+                        timeout=3000,
+                    )
+                if not clicked:
+                    clicked = await click_first_visible(
+                        page,
+                        ("button:has-text('Backlog')", "a:has-text('Backlog')"),
+                        timeout=3000,
+                    )
+                    if clicked:
+                        added_shelves.append("Backlog")
+                        continue
             if clicked:
                 added_shelves.append(shelf)
         if not added_shelves:

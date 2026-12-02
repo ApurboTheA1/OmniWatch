@@ -21,6 +21,7 @@ from resolvers import (
     resolve_jikan,
     resolve_mangaupdates,
     resolve_media_item,
+    resolve_imdb_from_tmdb,
     resolve_tmdb,
 )
 from resolvers.igdb import clear_igdb_token_cache
@@ -115,6 +116,46 @@ async def test_tmdb_movie_and_tv_with_watch_providers() -> None:
 
         missing_key = await resolve_tmdb("Dune", api_key="", client=client)
         assert missing_key is None
+
+
+@pytest.mark.asyncio
+async def test_tmdb_v4_bearer_auth_in_resolver_and_id_bridge() -> None:
+    bearer = "eyJtmdb-v4-token"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("authorization") == f"Bearer {bearer}"
+        assert request.headers.get("accept") == "application/json"
+        assert "api_key" not in request.url.params
+        if request.url.path == "/3/search/movie":
+            return _json_response(
+                {
+                    "results": [
+                        {
+                            "id": 101,
+                            "title": "Bearer Movie",
+                            "release_date": "2024-01-01",
+                            "poster_path": None,
+                            "popularity": 10,
+                        }
+                    ]
+                }
+            )
+        if request.url.path in {
+            "/3/movie/101/watch/providers",
+            "/3/movie/101/external_ids",
+        }:
+            return _json_response(
+                {"results": {"BD": {"flatrate": []}}}
+                if request.url.path.endswith("watch/providers")
+                else {"imdb_id": "tt101"}
+            )
+        return _json_response({}, status_code=404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        resolved = await resolve_tmdb("Bearer Movie", api_key=bearer, client=client)
+        assert resolved is not None
+        assert resolved.external_ids["tmdb_id"] == 101
+        assert await resolve_imdb_from_tmdb(101, api_key=bearer, client=client) == "tt101"
 
 
 @pytest.mark.asyncio

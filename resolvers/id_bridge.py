@@ -7,6 +7,7 @@ import httpx
 
 from config import settings
 from db.repository import Repository, make_canonical_key
+from resolvers.tmdb import _tmdb_auth
 
 logger = logging.getLogger(__name__)
 
@@ -127,9 +128,11 @@ async def resolve_imdb_from_tmdb(
 
     async def _run(http: httpx.AsyncClient) -> str | None:
         try:
+            headers, params = _tmdb_auth(key)
             resp = await http.get(
                 f"{TMDB_BASE_URL}/{kind}/{tmdb_id}/external_ids",
-                params={"api_key": key},
+                headers=headers,
+                params=params,
             )
             if resp.status_code != 200:
                 return None

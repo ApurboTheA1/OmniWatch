@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
 import tempfile
 import time
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 from fastapi.testclient import TestClient
 import httpx
@@ -42,6 +45,9 @@ from sync import (
     sync_nuvio_item,
     sync_stremio_item,
 )
+from sync.nuvio import fetch_nuvio_profiles, login_nuvio
+from sync.trakt import refresh_trakt_token
+from web.credential_verifier import verify_service
 
 
 def _json_response(
@@ -123,6 +129,7 @@ def test_connections_hub_env_cookies_direct_logins_oauth_and_browser(
     monkeypatch.setattr(settings, "NUVIO_API_URL", "https://api.nuvio.tv")
 
     oauth_calls: list[tuple[str, str]] = []
+    device_poll_calls = [0]
 
     def auth_handler(request: httpx.Request) -> httpx.Response:
         oauth_calls.append((request.url.host, request.url.path))
@@ -131,14 +138,55 @@ def test_connections_hub_env_cookies_direct_logins_oauth_and_browser(
         if host == "api.strem.io" and path == "/api/login":
             return _json_response({"result": {"authKey": "stremio-live-key-99"}})
         if host == "api.nuvio.tv" and path == "/auth/v1/token":
-            assert request.url.params.get("grant_type") == "password"
             assert request.headers.get("apikey") == "sb_publishable_1Clq8rlTVACkdcZuqr6_AD__xUUC_EN"
             assert request.headers.get("content-type") == "application/json"
-            return _json_response({"access_token": "nuvio-supa-tok-88"})
+            if request.url.params.get("grant_type") == "password":
+                return _json_response(
+                    {"access_token": "nuvio-supa-tok-88", "refresh_token": "nuvio-refresh-88"}
+                )
+            if request.url.params.get("grant_type") == "refresh_token":
+                return _json_response(
+                    {"access_token": "nuvio-supa-tok-89", "refresh_token": "nuvio-refresh-89"}
+                )
+        if host == "api.nuvio.tv" and path == "/rest/v1/rpc/sync_pull_profiles":
+            assert request.headers.get("authorization") == "Bearer nuvio-supa-tok-88"
+            assert json.loads(request.content) == {}
+            return _json_response(
+                [
+                    {"profile_index": 1, "name": "Main"},
+                    {"profile_index": 2, "name": "Kids"},
+                    {"profile_index": 8, "name": "Ignored"},
+                ]
+            )
         if host == "api.mangaupdates.com" and path == "/v1/account/login":
             return _json_response({"context": {"session_token": "mu-sess-77"}})
-        if host == "api.trakt.tv" and path == "/oauth/token":
+        if host == "auth.trakt.tv" and path == "/oauth/device/code":
+            payload = json.loads(request.content)
+            assert payload == {"client_id": "trakt-cid"}
+            return _json_response(
+                {
+                    "device_code": "trakt-device-secret",
+                    "user_code": "ABCD1234",
+                    "verification_url": "https://auth.trakt.tv/activate",
+                    "interval": 1,
+                }
+            )
+        if host == "auth.trakt.tv" and path == "/oauth/device/token":
+            payload = json.loads(request.content)
+            assert payload == {"code": "trakt-device-secret", "client_id": "trakt-cid"}
+            device_poll_calls[0] += 1
+            if device_poll_calls[0] == 1:
+                return _json_response({"error": "authorization_pending"}, status_code=400)
+            return _json_response(
+                {"access_token": "trakt-device-access", "refresh_token": "trakt-device-refresh"}
+            )
+        if host == "auth.trakt.tv" and path == "/oauth/token":
+            trakt_payload = json.loads(request.content)
+            assert "client_secret" not in trakt_payload
+            assert trakt_payload["code_verifier"]
             return _json_response({"access_token": "trakt-acc", "refresh_token": "trakt-ref"})
+        if host == "api.trakt.tv" and path == "/users/settings":
+            return _json_response({"user": {"username": "pkce-user"}})
         if host == "myanimelist.net" and path == "/v1/oauth2/token":
             body = request.content.decode("utf-8")
             assert "code_verifier=" in body
@@ -147,7 +195,7 @@ def test_connections_hub_env_cookies_direct_logins_oauth_and_browser(
             return _json_response({"access_token": "anilist-acc"})
         if host == "graphql.anilist.co":
             return _json_response({"data": {"Viewer": {"id": 1, "name": "otaku_tester"}}})
-        if host == "api.simkl.com" and path == "/oauth/token":
+        if host == "api.simkl.com" and path == "/oauth2/token":
             return _json_response({"access_token": "simkl-acc"})
         if host == "kitsu.io" and path == "/api/oauth/token":
             return _json_response({"access_token": "kitsu-acc", "refresh_token": "kitsu-ref"})
@@ -161,6 +209,7 @@ def test_connections_hub_env_cookies_direct_logins_oauth_and_browser(
 
     app = create_app(db_path=db_path, env_path=env_path, env_example_path=example_path)
     app.state.auth_http_client = httpx.AsyncClient(transport=httpx.MockTransport(auth_handler))
+    app.state.verify_http_client = app.state.auth_http_client
 
     spawned_apps: list[str] = []
 
@@ -188,11 +237,17 @@ def test_connections_hub_env_cookies_direct_logins_oauth_and_browser(
             assert "Connections &amp; Setup Hub" in conn.text
             assert "Quick Start Guide (2 Steps to Begin)" in conn.text
             assert "How to get this (30 sec)" in conn.text
-            assert "Get Key / App ↗" in conn.text
+            assert "Open Site ↗" in conn.text
+            assert "Open Nuvio ↗" in conn.text
+            assert "Advanced (Custom API URL / Direct Bearer Token)" in conn.text
+            assert "Trakt Client Secret (optional for PKCE apps)" in conn.text
+            assert "Connect via Device Code" in conn.text
             assert "Nuvio API URL" in conn.text
-            assert "Profile Slot (default or 1–6)" in conn.text
+            assert "Profile Slot" in conn.text
             assert "Nuvio Account Email" in conn.text
-            assert "Or Paste Access Token" in conn.text
+            assert "Direct Bearer Token" in conn.text
+            assert "visibilitychange" in conn.text
+            assert "htmx.ajax('POST', '/connections/verify/' + provider" in conn.text
             assert "1 = Reading List" in conn.text
             assert "Target Shelf" in conn.text
             assert "http://127.0.0.1:8000/auth/trakt/callback" in conn.text
@@ -215,7 +270,7 @@ def test_connections_hub_env_cookies_direct_logins_oauth_and_browser(
                     "SESSIONS_DIR": str(sessions_dir),
                     "OBSIDIAN_SUBFOLDER_COMIC": "ComicsVault",
                     "TRAKT_CLIENT_ID": "trakt-cid",
-                    "TRAKT_CLIENT_SECRET": "trakt-csec",
+                    "TRAKT_CLIENT_SECRET": "",
                     "MAL_CLIENT_ID": "mal-cid",
                     "ANILIST_CLIENT_ID": "ani-cid",
                     "ANILIST_CLIENT_SECRET": "ani-csec",
@@ -228,6 +283,28 @@ def test_connections_hub_env_cookies_direct_logins_oauth_and_browser(
             assert settings.GEMINI_API_KEY == "gem-ui-secret"
             assert settings.OBSIDIAN_SUBFOLDER_COMIC == "ComicsVault"
             assert "GEMINI_API_KEY=gem-ui-secret" in env_path.read_text(encoding="utf-8")
+            trakt_configured = client.post("/connections/verify/trakt")
+            assert trakt_configured.status_code == 200
+            assert "Client ID saved — click Connect Account" in trakt_configured.text
+            assert "✓ Verified" not in trakt_configured.text
+
+            # Device login polls while pending, then stores tokens and swaps the badge.
+            device_start = client.post("/auth/trakt/device/start")
+            assert device_start.status_code == 200
+            assert "ABCD1234" in device_start.text
+            assert 'href="https://auth.trakt.tv/activate"' in device_start.text
+            assert 'hx-trigger="every 1s"' in device_start.text
+            pending_poll = client.get("/auth/trakt/device/poll")
+            assert pending_poll.status_code == 200
+            assert "Waiting for Trakt authorization..." in pending_poll.text
+            assert 'hx-trigger="every 1s"' in pending_poll.text
+            completed_poll = client.get("/auth/trakt/device/poll")
+            assert completed_poll.status_code == 200
+            assert "Trakt account connected." in completed_poll.text
+            assert 'id="verify-badge-trakt" hx-swap-oob="outerHTML"' in completed_poll.text
+            assert "✓ Verified" in completed_poll.text
+            assert asyncio.run(app.state.repo.get_setting("trakt_access_token")) == "trakt-device-access"
+            assert asyncio.run(app.state.repo.get_setting("trakt_refresh_token")) == "trakt-device-refresh"
 
             # cookies.txt upload/paste
             ck_resp = client.post(
@@ -253,6 +330,8 @@ def test_connections_hub_env_cookies_direct_logins_oauth_and_browser(
             assert nv.status_code == 200
             assert "Connected" in nv.text
             assert "NUVIO_API_TOKEN=nuvio-supa-tok-88" in env_path.read_text(encoding="utf-8")
+            conn = client.get("/connections")
+            assert "2 — Kids" in conn.text
 
             mu = client.post(
                 "/connections/login/mangaupdates",
@@ -269,6 +348,23 @@ def test_connections_hub_env_cookies_direct_logins_oauth_and_browser(
                 assert "state=" in loc
                 if prov in {"mal", "mangadex"}:
                     assert "code_challenge=" in loc
+                if prov == "trakt":
+                    assert urlparse(loc).netloc == "auth.trakt.tv"
+                    assert "code_challenge_method=S256" in loc
+                    query = parse_qs(urlparse(loc).query)
+                    stored_state = asyncio.run(
+                        app.state.repo.get_setting(
+                            f"oauth_state:trakt:{query['state'][0]}",
+                            "",
+                        )
+                    )
+                    verifier = json.loads(stored_state)["code_verifier"]
+                    expected_challenge = (
+                        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+                        .rstrip(b"=")
+                        .decode()
+                    )
+                    assert query["code_challenge"] == [expected_challenge]
 
                 cb = client.post(
                     f"/auth/{prov}/callback",
@@ -276,11 +372,21 @@ def test_connections_hub_env_cookies_direct_logins_oauth_and_browser(
                 )
                 assert cb.status_code == 200
                 assert "connected" in cb.text.lower()
+                assert f'hx-swap-oob="outerHTML:#verify-badge-{prov}"' in cb.text
+
+            trakt_verify = client.post("/connections/verify/trakt")
+            assert trakt_verify.status_code == 200
+            assert "✓ Verified" in trakt_verify.text
 
             async def _verify_tokens() -> None:
                 repo = app.state.repo
                 assert await repo.get_setting("stremio_auth_key") == "stremio-live-key-99"
                 assert await repo.get_setting("nuvio_access_token") == "nuvio-supa-tok-88"
+                assert await repo.get_setting("nuvio_refresh_token") == "nuvio-refresh-88"
+                assert json.loads(await repo.get_setting("nuvio_profiles_json", "[]")) == [
+                    {"profile_index": 1, "name": "Main"},
+                    {"profile_index": 2, "name": "Kids"},
+                ]
                 assert await repo.get_setting("nuvio_profile_id") == "living-room"
                 assert await repo.get_setting("mangaupdates_session_token") == "mu-sess-77"
                 assert await repo.get_setting("trakt_access_token") == "trakt-acc"
@@ -335,6 +441,130 @@ def test_connections_hub_env_cookies_direct_logins_oauth_and_browser(
         monkeypatch.setattr(settings, "SIMKL_CLIENT_ID", orig_simkl_id)
         monkeypatch.setattr(settings, "SIMKL_CLIENT_SECRET", orig_simkl_sec)
         monkeypatch.setattr(settings, "MANGADEX_CLIENT_ID", orig_md_id)
+
+
+@pytest.mark.asyncio
+async def test_trakt_token_refresh_without_client_secret(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "TRAKT_CLIENT_ID", "trakt-pkce-client")
+    monkeypatch.setattr(settings, "TRAKT_CLIENT_SECRET", "")
+    await init_db(str(tmp_path / "trakt_pkce.db"))
+    repo = Repository(str(tmp_path / "trakt_pkce.db"))
+    await repo.set_setting("trakt_refresh_token", "trakt-refresh")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/oauth/token"
+        payload = json.loads(request.content)
+        assert payload["client_id"] == "trakt-pkce-client"
+        assert payload["refresh_token"] == "trakt-refresh"
+        assert "client_secret" not in payload
+        return _json_response({"access_token": "trakt-new-access", "refresh_token": "trakt-new-refresh"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        assert await refresh_trakt_token(repo, client=client) == "trakt-new-access"
+    assert await repo.get_setting("trakt_access_token") == "trakt-new-access"
+    assert await repo.get_setting("trakt_refresh_token") == "trakt-new-refresh"
+
+
+@pytest.mark.asyncio
+async def test_nuvio_v13_refresh_profiles_and_login_error_parsing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "NUVIO_API_URL", "https://api.nuvio.tv")
+    db_path = str(tmp_path / "nuvio_refresh.db")
+    await init_db(db_path)
+    repo = Repository(db_path)
+    await repo.set_enabled_targets(["nuvio"])
+    await repo.set_setting("nuvio_access_token", "expired-sync")
+    await repo.set_setting("nuvio_refresh_token", "refresh-sync")
+
+    env_updates: list[dict[str, str]] = []
+    monkeypatch.setattr("sync.nuvio.update_env_values", lambda updates: env_updates.append(updates))
+    refresh_tokens = {
+        "refresh-sync": ("fresh-sync", "rotated-sync"),
+        "refresh-verify": ("fresh-verify", "rotated-verify"),
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        host, path = request.url.host, request.url.path
+        if host == "api.nuvio.tv" and path == "/auth/v1/token":
+            assert request.url.params.get("grant_type") == "refresh_token"
+            assert request.headers.get("apikey") == "sb_publishable_1Clq8rlTVACkdcZuqr6_AD__xUUC_EN"
+            body = json.loads(request.content)
+            assert body["refresh_token"] in refresh_tokens
+            access, rotated = refresh_tokens[body["refresh_token"]]
+            return _json_response({"access_token": access, "refresh_token": rotated})
+        if host == "api.nuvio.tv" and path == "/rest/v1/rpc/sync_push_library_items":
+            token = request.headers.get("authorization")
+            if token == "Bearer expired-sync":
+                return _json_response({"message": "expired"}, status_code=401)
+            assert token == "Bearer fresh-sync"
+            return _json_response({"ok": True})
+        if host == "api.nuvio.tv" and path == "/auth/v1/user":
+            token = request.headers.get("authorization")
+            if token == "Bearer expired-verify":
+                return _json_response({"message": "expired"}, status_code=401)
+            assert token == "Bearer fresh-verify"
+            return _json_response({"id": "nu-1", "email": "reader@nuvio.tv"})
+        if host == "api.nuvio.tv" and path == "/rest/v1/rpc/sync_pull_profiles":
+            assert request.headers.get("authorization") == "Bearer profile-token"
+            assert json.loads(request.content) == {}
+            return _json_response(
+                [
+                    {"profile_index": 1, "name": "Main"},
+                    {"profile_index": 6, "name": "Travel"},
+                    {"profile_index": 7, "name": "Invalid"},
+                ]
+            )
+        return _json_response({"error": "unexpected"}, status_code=404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        synced = await sync_nuvio_item(
+            {
+                "title": "Nuvio Item",
+                "media_type": "movie",
+                "external_ids": {"imdb_id": "tt101010"},
+            },
+            repo=repo,
+            client=client,
+        )
+        assert synced.status == "synced"
+        assert await repo.get_setting("nuvio_access_token") == "fresh-sync"
+        assert await repo.get_setting("nuvio_refresh_token") == "rotated-sync"
+        assert env_updates[-1] == {"NUVIO_API_TOKEN": "fresh-sync"}
+
+        assert await fetch_nuvio_profiles(
+            client,
+            "profile-token",
+            api_url="https://api.nuvio.tv",
+        ) == [
+            {"profile_index": 1, "name": "Main"},
+            {"profile_index": 6, "name": "Travel"},
+        ]
+
+        await repo.set_setting("nuvio_access_token", "expired-verify")
+        await repo.set_setting("nuvio_refresh_token", "refresh-verify")
+        result = await verify_service("nuvio", repo=repo, client=client)
+        assert result["status"] == "verified"
+        assert result["detail"] == "reader@nuvio.tv"
+        assert await repo.get_setting("nuvio_access_token") == "fresh-verify"
+        assert await repo.get_setting("nuvio_refresh_token") == "rotated-verify"
+        assert env_updates[-1] == {"NUVIO_API_TOKEN": "fresh-verify"}
+
+    def bad_login_handler(request: httpx.Request) -> httpx.Response:
+        return _json_response({"error_description": "Invalid login credentials"}, status_code=400)
+
+    with pytest.raises(ValueError, match="Nuvio login failed: Invalid login credentials"):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(bad_login_handler)) as client:
+            await login_nuvio(
+                client,
+                email="wrong@example.com",
+                password="bad",
+                api_url="https://api.nuvio.tv",
+            )
 
 
 @pytest.mark.asyncio

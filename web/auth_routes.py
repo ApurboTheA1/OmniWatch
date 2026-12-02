@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+import base64
+import hashlib
 import html
 import json
 import logging
@@ -16,7 +18,11 @@ import httpx
 
 from config import settings, update_env_values
 from db.repository import Repository
-from sync.nuvio import DEFAULT_NUVIO_API_URL, login_nuvio
+from sync.nuvio import (
+    DEFAULT_NUVIO_API_URL,
+    fetch_nuvio_profiles,
+    login_nuvio,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +37,10 @@ OAUTH_PROVIDERS: tuple[str, ...] = (
     "mangadex",
 )
 
-TRAKT_AUTH_URL = "https://trakt.tv/oauth/authorize"
-TRAKT_TOKEN_URL = "https://api.trakt.tv/oauth/token"
+TRAKT_AUTH_URL = "https://auth.trakt.tv/oauth/authorize"
+TRAKT_TOKEN_URL = "https://auth.trakt.tv/oauth/token"
+TRAKT_DEVICE_CODE_URL = "https://auth.trakt.tv/oauth/device/code"
+TRAKT_DEVICE_TOKEN_URL = "https://auth.trakt.tv/oauth/device/token"
 
 MAL_AUTH_URL = "https://myanimelist.net/v1/oauth2/authorize"
 MAL_TOKEN_URL = "https://myanimelist.net/v1/oauth2/token"
@@ -41,8 +49,8 @@ ANILIST_AUTH_URL = "https://anilist.co/api/v2/oauth/authorize"
 ANILIST_TOKEN_URL = "https://anilist.co/api/v2/oauth/token"
 ANILIST_GRAPHQL_URL = "https://graphql.anilist.co"
 
-SIMKL_AUTH_URL = "https://simkl.com/oauth/authorize"
-SIMKL_TOKEN_URL = "https://api.simkl.com/oauth/token"
+SIMKL_AUTH_URL = "https://simkl.com/oauth2/authorize"
+SIMKL_TOKEN_URL = "https://api.simkl.com/oauth2/token"
 
 KITSU_AUTH_URL = "https://kitsu.io/api/oauth/authorize"
 KITSU_TOKEN_URL = "https://kitsu.io/api/oauth/token"
@@ -148,7 +156,10 @@ async def oauth_start(
                 '<span class="text-rose-400">Set TRAKT_CLIENT_ID first on Connections.</span>',
                 status_code=400,
             )
-        auth_url = f"{TRAKT_AUTH_URL}?{urlencode({'response_type': 'code', 'client_id': cid, 'redirect_uri': callback_uri, 'state': state})}"
+        verifier = secrets.token_urlsafe(64)[:128]
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        state_payload["code_verifier"] = verifier
+        auth_url = f"{TRAKT_AUTH_URL}?{urlencode({'response_type': 'code', 'client_id': cid, 'redirect_uri': callback_uri, 'state': state, 'code_challenge': challenge, 'code_challenge_method': 'S256'})}"
     elif key == "mal":
         cid = settings.MAL_CLIENT_ID.strip()
         if not cid:
@@ -174,7 +185,10 @@ async def oauth_start(
                 '<span class="text-rose-400">Set SIMKL_CLIENT_ID first on Connections.</span>',
                 status_code=400,
             )
-        auth_url = f"{SIMKL_AUTH_URL}?{urlencode({'response_type': 'code', 'client_id': cid, 'redirect_uri': callback_uri, 'state': state})}"
+        verifier = secrets.token_urlsafe(64)[:128]
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        state_payload["code_verifier"] = verifier
+        auth_url = f"{SIMKL_AUTH_URL}?{urlencode({'response_type': 'code', 'client_id': cid, 'redirect_uri': callback_uri, 'state': state, 'code_challenge': challenge, 'code_challenge_method': 'S256'})}"
     elif key == "kitsu":
         params = {"response_type": "code", "redirect_uri": callback_uri, "state": state}
         auth_url = f"{KITSU_AUTH_URL}?{urlencode(params)}"
@@ -215,17 +229,21 @@ async def _exchange_provider_callback(
         if key == "trakt":
             cid = settings.TRAKT_CLIENT_ID.strip()
             csec = settings.TRAKT_CLIENT_SECRET.strip()
-            if not cid or not csec:
-                raise ValueError("TRAKT_CLIENT_ID and TRAKT_CLIENT_SECRET are required.")
+            if not cid:
+                raise ValueError("TRAKT_CLIENT_ID is required.")
+            payload = {
+                "code": code,
+                "client_id": cid,
+                "redirect_uri": effective_redirect,
+                "grant_type": "authorization_code",
+            }
+            if saved_state.get("code_verifier"):
+                payload["code_verifier"] = saved_state["code_verifier"]
+            if csec:
+                payload["client_secret"] = csec
             resp = await http.post(
                 TRAKT_TOKEN_URL,
-                json={
-                    "code": code,
-                    "client_id": cid,
-                    "client_secret": csec,
-                    "redirect_uri": effective_redirect,
-                    "grant_type": "authorization_code",
-                },
+                json=payload,
             )
             resp.raise_for_status()
             tokens = resp.json()
@@ -310,15 +328,18 @@ async def _exchange_provider_callback(
                 csec = settings.SIMKL_CLIENT_SECRET.strip()
                 if not cid or not csec:
                     raise ValueError("SIMKL_CLIENT_ID and SIMKL_CLIENT_SECRET are required.")
+                simkl_payload: dict[str, str] = {
+                    "code": code,
+                    "client_id": cid,
+                    "client_secret": csec,
+                    "redirect_uri": effective_redirect,
+                    "grant_type": "authorization_code",
+                }
+                if saved_state.get("code_verifier"):
+                    simkl_payload["code_verifier"] = saved_state["code_verifier"]
                 resp = await http.post(
                     SIMKL_TOKEN_URL,
-                    json={
-                        "code": code,
-                        "client_id": cid,
-                        "client_secret": csec,
-                        "redirect_uri": effective_redirect,
-                        "grant_type": "authorization_code",
-                    },
+                    json=simkl_payload,
                 )
                 resp.raise_for_status()
                 access = str(resp.json().get("access_token") or "").strip()
@@ -437,6 +458,132 @@ async def _exchange_provider_callback(
     raise ValueError(f"Unsupported provider: {provider}")
 
 
+def _trakt_device_poller(interval: int, message: str) -> str:
+    safe_message = html.escape(message)
+    return (
+        '<div id="trakt-device-poller" '
+        'class="mt-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs text-slate-300" '
+        'hx-get="/auth/trakt/device/poll" hx-trigger="every '
+        f'{interval}s" hx-target="this" hx-swap="outerHTML">'
+        f'{safe_message}</div>'
+    )
+
+
+@router.post("/trakt/device/start", response_class=HTMLResponse)
+async def trakt_device_start(request: Request) -> HTMLResponse:
+    """Request a Trakt device code and display its activation instructions."""
+    client_id = settings.TRAKT_CLIENT_ID.strip()
+    if not client_id:
+        return HTMLResponse(
+            '<div id="trakt-device-status" class="text-xs text-rose-300">Set TRAKT_CLIENT_ID first.</div>',
+            status_code=400,
+        )
+
+    try:
+        async with _http_client(request) as http:
+            response = await http.post(TRAKT_DEVICE_CODE_URL, json={"client_id": client_id})
+            response.raise_for_status()
+            payload = response.json()
+        device_code = str(payload.get("device_code") or "").strip()
+        user_code = str(payload.get("user_code") or "").strip()
+        if not device_code or not user_code:
+            raise ValueError("Trakt did not return a device_code and user_code.")
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("Trakt device authorization could not start: %s", exc)
+        return HTMLResponse(
+            '<div id="trakt-device-status" class="text-xs text-rose-300">Could not start Trakt device authorization.</div>',
+            status_code=502,
+        )
+
+    try:
+        interval = max(1, int(payload.get("interval") or 5))
+    except (TypeError, ValueError):
+        interval = 5
+
+    repo = _get_repo(request)
+    await repo.set_setting("trakt_device_code", device_code)
+    await repo.set_setting("trakt_device_interval", str(interval))
+
+    verification_url = str(payload.get("verification_url") or "https://auth.trakt.tv/activate").strip()
+    if urlparse(verification_url).scheme != "https":
+        verification_url = "https://auth.trakt.tv/activate"
+
+    content = (
+        '<div id="trakt-device-status" class="mt-2 space-y-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3">'
+        '<p class="text-xs text-slate-300">Enter this code at '
+        f'<a href="{html.escape(verification_url, quote=True)}" target="_blank" rel="noopener noreferrer" '
+        'class="font-semibold text-indigo-300 underline">Trakt activation</a>: '
+        f'<strong class="font-mono text-white">{html.escape(user_code)}</strong></p>'
+        f'{_trakt_device_poller(interval, "Waiting for Trakt authorization...")}'
+        '</div>'
+    )
+    return HTMLResponse(content)
+
+
+@router.get("/trakt/device/poll", response_class=HTMLResponse)
+async def trakt_device_poll(request: Request) -> HTMLResponse:
+    """Poll Trakt until the user completes device authorization."""
+    repo = _get_repo(request)
+    device_code = (await repo.get_setting("trakt_device_code", "") or "").strip()
+    if not device_code:
+        return HTMLResponse(
+            '<div id="trakt-device-poller" class="text-xs text-rose-300">No active Trakt device login.</div>'
+        )
+
+    try:
+        interval = max(1, int(await repo.get_setting("trakt_device_interval", "5") or "5"))
+    except ValueError:
+        interval = 5
+
+    payload = {
+        "code": device_code,
+        "client_id": settings.TRAKT_CLIENT_ID.strip(),
+    }
+    client_secret = settings.TRAKT_CLIENT_SECRET.strip()
+    if client_secret:
+        payload["client_secret"] = client_secret
+
+    try:
+        async with _http_client(request) as http:
+            response = await http.post(TRAKT_DEVICE_TOKEN_URL, json=payload)
+    except httpx.HTTPError as exc:
+        logger.warning("Trakt device token poll failed: %s", exc)
+        return HTMLResponse(
+            '<div id="trakt-device-poller" class="text-xs text-rose-300">Could not poll Trakt authorization.</div>'
+        )
+
+    if response.status_code == 400:
+        return HTMLResponse(_trakt_device_poller(interval, "Waiting for Trakt authorization..."))
+    if response.status_code != 200:
+        logger.warning("Trakt device token poll returned HTTP %s", response.status_code)
+        return HTMLResponse(
+            '<div id="trakt-device-poller" class="text-xs text-rose-300">Trakt authorization failed.</div>'
+        )
+
+    try:
+        tokens = response.json()
+        access_token = str(tokens.get("access_token") or "").strip()
+        if not access_token:
+            raise ValueError("Trakt did not return an access_token.")
+    except (ValueError, TypeError) as exc:
+        logger.warning("Trakt device token response was invalid: %s", exc)
+        return HTMLResponse(
+            '<div id="trakt-device-poller" class="text-xs text-rose-300">Trakt returned an invalid token response.</div>'
+        )
+
+    await repo.set_setting("trakt_access_token", access_token)
+    refresh_token = str(tokens.get("refresh_token") or "").strip()
+    if refresh_token:
+        await repo.set_setting("trakt_refresh_token", refresh_token)
+    await repo.set_setting("trakt_device_code", "")
+    return HTMLResponse(
+        _trakt_device_poller(interval, "Trakt account connected.")
+        + '<span id="verify-badge-trakt" hx-swap-oob="outerHTML" '
+        'class="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">'
+        '✓ Verified</span>'
+    )
+
+
 @router.get("/{provider}/callback", name="oauth_callback")
 async def oauth_callback_get(
     request: Request,
@@ -444,11 +591,20 @@ async def oauth_callback_get(
     code: str = Query(default=""),
     state: str = Query(default=""),
     redirect_uri: str = Query(default=""),
+    error: str = Query(default=""),
+    error_description: str = Query(default=""),
 ):
     """Handle OAuth2 / PKCE redirect callback and persist tokens in SQLite."""
     key = provider.strip().lower()
     if key not in OAUTH_PROVIDERS:
         return JSONResponse({"error": f"Unknown OAuth provider: {provider}"}, status_code=404)
+    if error.strip():
+        detail = error_description.strip() or error.strip()
+        logger.warning("OAuth provider %s returned error: %s (%s)", key, error, detail)
+        return RedirectResponse(
+            url=f"/connections?{urlencode({'error': f'{key}: {detail}'})}",
+            status_code=303,
+        )
     if not code.strip():
         return RedirectResponse(url=f"/connections?error={key}_missing_code", status_code=303)
 
@@ -509,9 +665,10 @@ async def oauth_callback_post(
         )
 
     return HTMLResponse(
-        f'<span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-xs font-medium text-emerald-300">'
-        f'{res["detail"]}'
-        f"</span>"
+        f'<span>{html.escape(res["detail"])}</span>'
+        f'<span id="verify-badge-{html.escape(key)}" hx-swap-oob="outerHTML:#verify-badge-{html.escape(key)}" '
+        'class="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">'
+        '✓ Verified</span>'
     )
 
 
@@ -552,6 +709,13 @@ async def perform_nuvio_login(
     if refresh_tok:
         await repo.set_setting("nuvio_refresh_token", refresh_tok)
     await repo.set_setting("nuvio_profile_id", prof)
+    async with _http_client(request) as http:
+        try:
+            profiles = await fetch_nuvio_profiles(http, resolved_tok, api_url=base_url)
+        except Exception as exc:
+            logger.warning("Nuvio profile discovery failed after login: %s", exc)
+        else:
+            await repo.set_setting("nuvio_profiles_json", json.dumps(profiles))
     update_env_values(
         {
             "NUVIO_API_URL": base_url,

@@ -12,7 +12,11 @@ import httpx
 
 from config import settings
 from db.repository import Repository
-from sync.nuvio import NUVIO_PUBLIC_API_KEY, nuvio_request_with_fallback
+from sync.nuvio import (
+    NUVIO_PUBLIC_API_KEY,
+    nuvio_request_with_fallback,
+    refresh_nuvio_token,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -324,16 +328,26 @@ async def _verify_nuvio(http: httpx.AsyncClient, repo: Repository | None) -> dic
     token = (await _get_setting(repo, "nuvio_access_token")) or settings.NUVIO_API_TOKEN.strip()
     if not token:
         return _res(False, "unconfigured", "Nuvio token not set")
-    resp, _ = await nuvio_request_with_fallback(
+    resp, used_base = await nuvio_request_with_fallback(
         http,
         "GET",
         "/auth/v1/user",
         api_url=settings.NUVIO_API_URL,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "apikey": NUVIO_PUBLIC_API_KEY,
-        },
+        headers={"Authorization": f"Bearer {token}", "apikey": NUVIO_PUBLIC_API_KEY},
     )
+    if resp.status_code == 401 and repo is not None:
+        refreshed_token = await refresh_nuvio_token(http, repo=repo, api_url=used_base)
+        if refreshed_token:
+            resp, _ = await nuvio_request_with_fallback(
+                http,
+                "GET",
+                "/auth/v1/user",
+                api_url=used_base,
+                headers={
+                    "Authorization": f"Bearer {refreshed_token}",
+                    "apikey": NUVIO_PUBLIC_API_KEY,
+                },
+            )
     if resp.status_code >= 400:
         return _res(False, "invalid", _short_http_error(resp))
     try:
@@ -377,7 +391,6 @@ async def _verify_mangaupdates(http: httpx.AsyncClient, repo: Repository | None)
 
 async def _verify_trakt(http: httpx.AsyncClient, repo: Repository | None) -> dict[str, Any]:
     cid = settings.TRAKT_CLIENT_ID.strip()
-    csec = settings.TRAKT_CLIENT_SECRET.strip()
     token = await _get_setting(repo, "trakt_access_token")
     if token:
         if not cid:
@@ -398,11 +411,9 @@ async def _verify_trakt(http: httpx.AsyncClient, repo: Repository | None) -> dic
         except Exception:
             return _res(True, "verified", "OAuth valid")
 
-    if not cid and not csec:
+    if not cid:
         return _res(False, "unconfigured", "Trakt client credentials not set")
-    if not cid or not csec:
-        return _res(False, "invalid", "Missing Trakt client ID or secret")
-    return _res(True, "verified", "Client credentials saved")
+    return _res(True, "configured", "Client ID saved — click Connect Account")
 
 
 async def _verify_mal(http: httpx.AsyncClient, repo: Repository | None) -> dict[str, Any]:
@@ -423,7 +434,7 @@ async def _verify_mal(http: httpx.AsyncClient, repo: Repository | None) -> dict[
 
     if not cid:
         return _res(False, "unconfigured", "MAL_CLIENT_ID not set")
-    return _res(True, "verified", "Client ID saved")
+    return _res(True, "configured", "Client ID saved — click Connect Account")
 
 
 async def _verify_anilist(http: httpx.AsyncClient, repo: Repository | None) -> dict[str, Any]:
@@ -451,7 +462,7 @@ async def _verify_anilist(http: httpx.AsyncClient, repo: Repository | None) -> d
         return _res(False, "unconfigured", "AniList client credentials not set")
     if not cid or not csec:
         return _res(False, "invalid", "Missing AniList client ID or secret")
-    return _res(True, "verified", "Client credentials saved")
+    return _res(True, "configured", "Client ID saved — click Connect Account")
 
 
 async def _verify_simkl(http: httpx.AsyncClient, repo: Repository | None) -> dict[str, Any]:
@@ -480,7 +491,7 @@ async def _verify_simkl(http: httpx.AsyncClient, repo: Repository | None) -> dic
         return _res(False, "unconfigured", "Simkl client credentials not set")
     if not cid or not csec:
         return _res(False, "invalid", "Missing Simkl client ID or secret")
-    return _res(True, "verified", "Client credentials saved")
+    return _res(True, "configured", "Client ID saved — click Connect Account")
 
 
 async def _verify_kitsu(http: httpx.AsyncClient, repo: Repository | None) -> dict[str, Any]:
@@ -530,7 +541,7 @@ async def _verify_mangadex(http: httpx.AsyncClient, repo: Repository | None) -> 
 
     if not cid:
         return _res(False, "unconfigured", "MANGADEX_CLIENT_ID not set")
-    return _res(True, "verified", "Client ID saved")
+    return _res(True, "configured", "Client ID saved — click Connect Account")
 
 
 async def verify_service(

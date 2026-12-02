@@ -41,7 +41,7 @@
                         class="mt-1 h-4 w-4 rounded border-slate-600 bg-slate-900 text-indigo-600 focus:ring-indigo-500"
                     />
                     <div class="text-xs">
-                        <div class="font-semibold text-slate-100">{{ meta.name }} <span class="text-slate-500">({{ key }})</span></div>
+                        <div class="flex items-center gap-1.5 font-semibold text-slate-100">{{ icon_svg(key, 16) }}<span>{{ meta.name }}</span> <span class="text-slate-500">({{ key }})</span></div>
                         <div class="text-slate-400">Media: {{ meta.media }}</div>
                         <div class="text-slate-500">{{ meta.method }}</div>
                     </div>

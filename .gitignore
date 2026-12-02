@@ -1,3 +1,10 @@
+# Editor & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.tmp*/
+
 # OmniWatch runtime & secrets
 data/
 .env

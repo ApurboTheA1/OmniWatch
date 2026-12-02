@@ -1,13 +1,17 @@
+<p align="center">
+  <img src="web/static/logo.png" alt="OmniWatch logo" width="96" />
+</p>
+
 # OmniWatch
 
-Self-hosted asynchronous Python media recommendation hub: ingest social links, pasted text, or screenshots; extract movies, TV shows, anime, manga/manhwa, books, comics, and video games using multimodal AI; resolve canonical metadata IDs & cover art; deduplicate against your existing libraries; and sync approved picks across **20 targets** including a dual-mode Obsidian vault and a built-in Stremio v3 catalog addon.
+Self-hosted asynchronous Python media recommendation hub: ingest social links, pasted text, or screenshots; extract movies, TV shows, anime, manga/manhwa/manhua/webcomics, books, comics, and video games using multimodal AI; resolve canonical metadata IDs & cover art; deduplicate against your existing libraries; and sync approved picks across **20 targets** including a dual-mode Obsidian vault and a built-in Stremio v3 catalog addon.
 
 ---
 
 ## Features
 
 * **Web UI First (`http://127.0.0.1:8000`) + Optional Telegram Bot**
-  * Dark-mode **FastAPI + Jinja2 + HTMX 2.x + Tailwind CSS** dashboard (zero Node.js / npm build step).
+  * Dark-mode **FastAPI + Jinja2 + HTMX 2.x + Tailwind CSS** dashboard (`#020617` / `#0F172A` slate, `#4F46E5` indigo, `#F59E0B` amber) with zero Node.js / npm build step.
   * Optional concurrent Telegram companion bot (`python-telegram-bot` v22+) sharing the same asyncio event loop, SQLite ledger (`aiosqlite`), Quiet Batch queue, and sync dispatcher when `TELEGRAM_BOT_TOKEN` is configured.
 * **Multi-Source Ingestion & Extraction (`extractors/`)**
   * Accepts URLs (Instagram, TikTok, YouTube, X/Twitter, Facebook, etc.), plain text notes, or uploaded images/screenshots.
@@ -36,22 +40,22 @@ Self-hosted asynchronous Python media recommendation hub: ingest social links, p
 | `trakt` | Trakt.tv | `movie`, `tv`, `anime` | Official API v2 (OAuth2) |
 | `mal` | MyAnimeList | `anime`, `manga` | Official API v2 (PKCE) |
 | `anilist` | AniList | `anime`, `manga` | Official GraphQL v2 |
-| `letterboxd` | Letterboxd | `movie`, `anime` *(films)* | Playwright + CSV fallback |
+| `letterboxd` | Letterboxd | `movie`, `anime` *(films)* | Session HTTP / Playwright + CSV fallback |
 | `stremio` | Stremio | `movie`, `tv`, `anime` | Cloud Datastore + Addon v3 |
 | `nuvio` | Nuvio | `movie`, `tv`, `anime` | Nuvio Cloud Sync + Addon v3 |
-| `simkl` | Simkl | `movie`, `tv`, `anime` | Official REST API v2 |
+| `simkl` | Simkl | `movie`, `tv`, `anime` | Official REST API v2 (PKCE) |
 | `kitsu` | Kitsu | `anime`, `manga` | Official JSON:API |
 | `mangaupdates` | MangaUpdates | `manga` | Official REST API v1 |
 | `mangadex` | MangaDex | `manga` | Official REST API v5 |
 | `comick` | ComicK | `manga` | Playwright |
 | `leagueofcomicgeeks` | League of Comic Geeks | `comic` | Playwright + ISBN Cross-Sync |
 | `hardcover` | Hardcover | `book` | Official GraphQL (Bearer) |
-| `goodreads` | Goodreads | `book` | Playwright + CSV fallback |
+| `goodreads` | Goodreads | `book` | Session HTTP / Playwright + CSV fallback |
 | `storygraph` | StoryGraph | `book` | Playwright |
-| `fable` | Fable | `book` | Playwright |
+| `fable` | Fable | `book` | Playwright + HTTP/CSV fallback |
 | `seekuel` | Seekuel | `book` | Playwright |
 | `grouvee` | Grouvee | `game` | Session HTTP / Playwright |
-| `backloggd` | Backloggd | `game` | Playwright |
+| `backloggd` | Backloggd | `game` | Playwright + HTTP/CSV fallback |
 | `obsidian` | Obsidian Vault | `all` | Local Async File I/O |
 
 ---
@@ -88,6 +92,25 @@ Or on Windows using the provided service helpers:
 ```
 
 Then open **`http://127.0.0.1:8000/connections`** to configure your AI key (Google Gemini API key or local Ollama), Obsidian paths, and any optional trackers you want enabled.
+
+---
+
+## Guides & Architecture Notes
+
+### 1. AI Extraction & Local Ollama Fallback
+* Set `AI_FALLBACK_ORDER` in `.env` (default: `gemini,ollama,omniroute`).
+* **YouTube Fast Path:** YouTube links fetch transcripts (`youtube-transcript-api`) and metadata first, skipping `.mp4` downloads whenever captions or rich descriptions are available.
+* **On-Demand Ollama:** When `ollama` is invoked on `http://127.0.0.1:11434/v1` and isn't already running, OmniWatch automatically spawns `ollama serve` in the background. Recommended local multimodal model: `qwen2.5vl:7b`.
+* **Media Classification:** Anime films (`movie`/`ova`) cross-sync to film targets like Letterboxd; manga, manhwa, manhua, and webtoons/webcomics classify as `manga`; Western comics classify as `comic` (with ISBN-13 collected editions also eligible for book trackers).
+
+### 2. Optional Telegram Companion Bot
+* Add `TELEGRAM_BOT_TOKEN` and `ALLOWED_TELEGRAM_USER_IDS` in `.env` (or `/connections`).
+* Send any social URL, screenshot/photo, or plain-text title list (e.g., `"Hereditary, Smile, Beck: Mongolian Chop Squad"`).
+* Supports `/targets` (toggle enabled destinations), `/audit` (view status & trigger retries), and Quiet Batch debouncing.
+
+### 3. Browser Sessions & CSV Fallbacks
+* **Isolated Login Profile:** Clicking **Browser Login** on `/connections` launches your Chromium browser with a dedicated `data/sessions/login_profile` directory so your personal browser profile is never touched, while keeping site logins cached inside `login_profile` across sessions.
+* **CSV Fallbacks (`data/fallbacks/`):** When sites deploy strict bot/WAF gates against headless browsers (such as Cloudflare on Letterboxd, AWS WAF on Goodreads, Bunny Shield on Backloggd, or rate limits on Fable), OmniWatch saves deduplicated rows to `data/fallbacks/<target>_fallback.csv` (with direct resolved URLs/IDs) and records `pending_retry` without halting other enabled targets.
 
 ---
 

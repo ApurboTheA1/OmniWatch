@@ -1,4 +1,11 @@
-/* OmniWatch minimal dark-mode polish & custom scrollbars */
+/* OmniWatch dark-mode theme (#020617 / #0F172A, #4F46E5 indigo, #F59E0B amber) */
+:root {
+    --omni-bg: #020617;
+    --omni-surface: #0f172a;
+    --omni-accent: #4f46e5;
+    --omni-amber: #f59e0b;
+}
+
 ::-webkit-scrollbar {
     width: 8px;
     height: 8px;

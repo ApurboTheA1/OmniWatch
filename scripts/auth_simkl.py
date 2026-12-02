@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import hashlib
 from pathlib import Path
+import secrets
 import sys
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -16,8 +19,8 @@ from config import settings  # noqa: E402
 from db.database import init_db  # noqa: E402
 from db.repository import Repository  # noqa: E402
 
-SIMKL_AUTH_URL = "https://simkl.com/oauth/authorize"
-SIMKL_TOKEN_URL = "https://api.simkl.com/oauth/token"
+SIMKL_AUTH_URL = "https://simkl.com/oauth2/authorize"
+SIMKL_TOKEN_URL = "https://api.simkl.com/oauth2/token"
 
 
 async def authorize_simkl(
@@ -40,11 +43,15 @@ async def authorize_simkl(
             )
             sys.exit(1)
 
+        verifier = secrets.token_urlsafe(64)[:128]
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
         params = urlencode(
             {
                 "response_type": "code",
                 "client_id": client_id,
                 "redirect_uri": redirect_uri,
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
             }
         )
         print(f"\n1. Open this URL in your browser and authorize Simkl:\n{SIMKL_AUTH_URL}?{params}\n")
@@ -66,6 +73,7 @@ async def authorize_simkl(
                     "client_secret": client_secret,
                     "redirect_uri": redirect_uri,
                     "grant_type": "authorization_code",
+                    "code_verifier": verifier,
                 },
             )
             resp.raise_for_status()

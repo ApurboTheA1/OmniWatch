@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Any
@@ -13,7 +14,10 @@ from sync.models import SyncTargetResult, format_hook_note
 logger = logging.getLogger(__name__)
 
 TRAKT_API_URL = "https://api.trakt.tv"
+TRAKT_OAUTH_URL = "https://auth.trakt.tv"
 TRAKT_SUPPORTED_MEDIA = {"movie", "tv", "anime"}
+_OMNIWATCH_LIST_LOCK = asyncio.Lock()
+_OMNIWATCH_LIST_CACHE: dict[tuple[str, str], str] = {}
 
 
 def _slugify(name: str) -> str:
@@ -70,19 +74,21 @@ async def refresh_trakt_token(
     refresh_token = (await repo.get_setting("trakt_refresh_token", "") or "").strip()
     client_id = settings.TRAKT_CLIENT_ID.strip()
     client_secret = settings.TRAKT_CLIENT_SECRET.strip()
-    if not refresh_token or not client_id or not client_secret:
+    if not refresh_token or not client_id:
         return None
 
     async def _run(http: httpx.AsyncClient) -> str | None:
+        payload = {
+            "refresh_token": refresh_token,
+            "client_id": client_id,
+            "redirect_uri": "urn:ietf:wg:oauth:2.0:oob",
+            "grant_type": "refresh_token",
+        }
+        if client_secret:
+            payload["client_secret"] = client_secret
         resp = await http.post(
-            f"{TRAKT_API_URL}/oauth/token",
-            json={
-                "refresh_token": refresh_token,
-                "client_id": client_id,
-                "client_secret": client_secret,
-                "redirect_uri": "urn:ietf:wg:oauth:2.0:oob",
-                "grant_type": "refresh_token",
-            },
+            f"{TRAKT_OAUTH_URL}/oauth/token",
+            json=payload,
         )
         if resp.status_code != 200:
             return None
@@ -142,32 +148,67 @@ async def _ensure_omniwatch_list(
     http: httpx.AsyncClient,
     headers: dict[str, str],
     list_name: str,
-) -> str:
+) -> str | None:
     """Ensure the OmniWatch mirror list exists on Trakt and return its slug."""
     target_slug = _slugify(list_name)
-    resp = await http.get(f"{TRAKT_API_URL}/users/me/lists", headers=headers)
-    resp.raise_for_status()
-    existing = resp.json()
-    if isinstance(existing, list):
-        for lst in existing:
+    client_id = headers.get("trakt-api-key", "")
+    cache_key = (client_id, target_slug)
+
+    def _find_slug(lists: object) -> str | None:
+        if not isinstance(lists, list):
+            return None
+        for lst in lists:
+            if not isinstance(lst, dict):
+                continue
             slug = str((lst.get("ids") or {}).get("slug") or "")
             name = str(lst.get("name") or "")
             if slug == target_slug or name.strip().lower() == list_name.strip().lower():
                 return slug or target_slug
+        return None
 
-    create_resp = await http.post(
-        f"{TRAKT_API_URL}/users/me/lists",
-        headers=headers,
-        json={
-            "name": list_name,
-            "description": "Media recommendations captured by OmniWatch.",
-            "privacy": "private",
-            "allow_comments": True,
-        },
-    )
-    create_resp.raise_for_status()
-    created = create_resp.json()
-    return str((created.get("ids") or {}).get("slug") or target_slug)
+    async with _OMNIWATCH_LIST_LOCK:
+        cached_slug = _OMNIWATCH_LIST_CACHE.get(cache_key)
+        if cached_slug:
+            return cached_slug
+
+        resp = await http.get(f"{TRAKT_API_URL}/users/me/lists", headers=headers)
+        resp.raise_for_status()
+        existing_slug = _find_slug(resp.json())
+        if existing_slug:
+            _OMNIWATCH_LIST_CACHE[cache_key] = existing_slug
+            return existing_slug
+
+        create_resp = await http.post(
+            f"{TRAKT_API_URL}/users/me/lists",
+            headers=headers,
+            json={
+                "name": list_name,
+                "description": "Media recommendations captured by OmniWatch.",
+                "privacy": "private",
+                "allow_comments": True,
+            },
+        )
+        if create_resp.status_code == 420:
+            logger.warning(
+                "Skipping Trakt mirror list %r: free-tier custom list limit reached",
+                list_name,
+            )
+            return None
+        if create_resp.status_code == 409:
+            existing_resp = await http.get(
+                f"{TRAKT_API_URL}/users/me/lists",
+                headers=headers,
+            )
+            existing_resp.raise_for_status()
+            existing_slug = _find_slug(existing_resp.json())
+            if existing_slug:
+                _OMNIWATCH_LIST_CACHE[cache_key] = existing_slug
+                return existing_slug
+        create_resp.raise_for_status()
+        created = create_resp.json()
+        created_slug = str((created.get("ids") or {}).get("slug") or target_slug)
+        _OMNIWATCH_LIST_CACHE[cache_key] = created_slug
+        return created_slug
 
 
 async def sync_trakt_item(
@@ -250,13 +291,14 @@ async def sync_trakt_item(
 
         if mirror_to_omniwatch:
             mirror_slug = await _ensure_omniwatch_list(http, headers, settings.OMNIWATCH_LIST_NAME)
-            m_resp = await http.post(
-                f"{TRAKT_API_URL}/users/me/lists/{mirror_slug}/items",
-                headers=headers,
-                json={bucket: [_build_trakt_entry(item, notes=note_text)]},
-            )
-            m_resp.raise_for_status()
-            synced_lists.append(settings.OMNIWATCH_LIST_NAME)
+            if mirror_slug:
+                m_resp = await http.post(
+                    f"{TRAKT_API_URL}/users/me/lists/{mirror_slug}/items",
+                    headers=headers,
+                    json={bucket: [_build_trakt_entry(item, notes=note_text)]},
+                )
+                m_resp.raise_for_status()
+                synced_lists.append(settings.OMNIWATCH_LIST_NAME)
 
         return SyncTargetResult(
             target="trakt",

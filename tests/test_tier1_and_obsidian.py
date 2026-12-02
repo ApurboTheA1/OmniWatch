@@ -109,6 +109,104 @@ async def test_trakt_sync_watchlist_custom_list_and_mirror(
 
 
 @pytest.mark.asyncio
+async def test_trakt_concurrent_batch_recovers_from_mirror_list_conflict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "TRAKT_CLIENT_ID", "trakt-concurrent-cid")
+    db_path = str(tmp_path / "trakt_concurrent.db")
+    await init_db(db_path)
+    repo = Repository(db_path)
+    await repo.set_enabled_targets(["trakt"])
+    await repo.set_setting("trakt_access_token", "trakt-concurrent-token")
+    await repo.set_obsidian_settings(
+        obsidian_inbox_enabled=False,
+        obsidian_split_by_folder=False,
+        mirror_to_omniwatch_list=True,
+    )
+
+    mirror_list_exists = False
+    create_calls = 0
+    mirror_item_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal mirror_list_exists, create_calls, mirror_item_calls
+        path = request.url.path
+        if path == "/sync/watchlist":
+            return _json_response({"added": {"movies": 1}})
+        if request.method == "GET" and path == "/users/me/lists":
+            if mirror_list_exists:
+                return _json_response(
+                    [{"name": "OmniWatch", "ids": {"slug": "omniwatch"}}]
+                )
+            return _json_response([])
+        if request.method == "POST" and path == "/users/me/lists":
+            create_calls += 1
+            mirror_list_exists = True
+            return _json_response({"error": "list was created concurrently"}, status_code=409)
+        if request.method == "POST" and path == "/users/me/lists/omniwatch/items":
+            mirror_item_calls += 1
+            return _json_response({"added": {"movies": 1}}, status_code=201)
+        return _json_response({"error": "unexpected request"}, status_code=404)
+
+    items = [
+        {
+            "title": f"Concurrent Movie {index}",
+            "media_type": "movie",
+            "year": 2024,
+            "external_ids": {"tmdb_id": index},
+        }
+        for index in range(1, 5)
+    ]
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        dispatcher = SyncDispatcher(repo, client=client)
+        results = await dispatcher.dispatch_batch(items)
+
+    assert len(results) == len(items)
+    assert all(result.status == "synced" for result in results)
+    assert create_calls == 1
+    assert mirror_item_calls == len(items)
+
+
+@pytest.mark.asyncio
+async def test_trakt_mirror_list_limit_does_not_fail_watchlist_sync(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "TRAKT_CLIENT_ID", "trakt-list-limit-cid")
+    db_path = str(tmp_path / "trakt_list_limit.db")
+    await init_db(db_path)
+    repo = Repository(db_path)
+    await repo.set_enabled_targets(["trakt"])
+    await repo.set_setting("trakt_access_token", "trakt-list-limit-token")
+    await repo.set_obsidian_settings(
+        obsidian_inbox_enabled=False,
+        obsidian_split_by_folder=False,
+        mirror_to_omniwatch_list=True,
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/sync/watchlist":
+            return _json_response({"added": {"movies": 1}})
+        if request.method == "GET" and request.url.path == "/users/me/lists":
+            return _json_response([])
+        if request.method == "POST" and request.url.path == "/users/me/lists":
+            return _json_response({"error": "custom list limit reached"}, status_code=420)
+        return _json_response({"error": "unexpected request"}, status_code=404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await sync_trakt_item(
+            {"title": "List Limit Movie", "media_type": "movie"},
+            repo=repo,
+            client=client,
+        )
+
+    assert result.status == "synced"
+    assert result.extra["lists"] == ["watchlist"]
+
+
+@pytest.mark.asyncio
 async def test_mal_sync_anime_and_manga(tmp_path: Path) -> None:
     db_path = str(tmp_path / "mal.db")
     await init_db(db_path)

@@ -153,6 +153,37 @@ async def test_verify_all_services_valid_mocked(
 
 
 @pytest.mark.asyncio
+async def test_oauth_client_credentials_are_configured_until_account_is_linked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "TRAKT_CLIENT_ID", "trakt-cid")
+    monkeypatch.setattr(settings, "MAL_CLIENT_ID", "mal-cid")
+    monkeypatch.setattr(settings, "MAL_CLIENT_SECRET", "mal-secret")
+    monkeypatch.setattr(settings, "ANILIST_CLIENT_ID", "anilist-cid")
+    monkeypatch.setattr(settings, "ANILIST_CLIENT_SECRET", "anilist-secret")
+    monkeypatch.setattr(settings, "SIMKL_CLIENT_ID", "simkl-cid")
+    monkeypatch.setattr(settings, "SIMKL_CLIENT_SECRET", "simkl-secret")
+    monkeypatch.setattr(settings, "MANGADEX_CLIENT_ID", "mangadex-cid")
+
+    db_path = str(tmp_path / "oauth_configured.db")
+    await init_db(db_path)
+    repo = Repository(db_path)
+    expected_detail = "Client ID saved — click Connect Account"
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: _json_response({}, status_code=500))
+    ) as client:
+        results = {
+            service: await verify_service(service, repo=repo, client=client)
+            for service in ("trakt", "mal", "anilist", "simkl", "mangadex")
+        }
+
+    for service, result in results.items():
+        assert result == {"ok": True, "status": "configured", "detail": expected_detail}, service
+
+
+@pytest.mark.asyncio
 async def test_verify_invalid_401_403_timeouts_and_unconfigured(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

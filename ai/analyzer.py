@@ -24,8 +24,12 @@ logger = logging.getLogger(__name__)
 SYSTEM_PROMPT = (
     "You are OmniWatch, an expert media recommendation extractor. "
     "Given social media captions, transcripts, comments, text notes, images, or video, "
-    "extract every recommended movie, TV show, anime, manga/manhwa, book, video game, "
-    "or Western comic/graphic novel. "
+    "extract every recommended movie, TV show, anime, manga/manhwa/manhua/webtoon/webcomic, "
+    "book, video game, or Western comic/graphic novel. "
+    "Classify ALL manga, manhwa (Korean), manhua (Chinese), and webtoons/webcomics as 'manga'; "
+    "use 'comic' ONLY for Western comics or graphic novels (e.g., Marvel, DC, Image). "
+    "Do NOT treat app search codes, promo codes, or numeric IDs (such as 'Search code: 524355') "
+    "as titles; if no real title is stated or visible, omit the item. "
     "Return valid JSON matching the schema with media_type strictly in "
     "['movie', 'tv', 'anime', 'manga', 'book', 'game', 'comic']. "
     "Write a concise 1-sentence 'hook' capturing why it was recommended."
@@ -98,6 +102,11 @@ def _cleanup_media_files(
     for d in extra_dirs or []:
         if d.exists():
             shutil.rmtree(d, ignore_errors=True)
+
+
+def _is_daily_quota_error(exc: Exception) -> bool:
+    msg = str(exc).upper()
+    return "GENERATEREQUESTSPERDAY" in msg or "PERDAY" in msg
 
 
 def _is_transient_gemini_error(exc: Exception) -> bool:
@@ -296,6 +305,12 @@ class MediaAnalyzer:
                         return ExtractionPayload.model_validate_json(raw_text)
                     except Exception as exc:
                         last_exc = exc
+                        if _is_daily_quota_error(exc):
+                            logger.warning(
+                                "Gemini model '%s' daily quota exhausted; skipping retries.",
+                                candidate_model,
+                            )
+                            break
                         if not _is_transient_gemini_error(exc):
                             raise
                         if attempt < 2:
