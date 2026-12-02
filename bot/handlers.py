@@ -218,6 +218,24 @@ async def format_audit_message(repo: Repository) -> tuple[str, int]:
     return "\n".join(lines), len(pending_logs)
 
 
+async def _reply_or_edit(
+    status_msg: Any,
+    message: Any,
+    text: str,
+    *,
+    reply_markup: Any = None,
+) -> None:
+    edit_fn = getattr(status_msg, "edit_text", None)
+    if callable(edit_fn):
+        try:
+            await edit_fn(text, reply_markup=reply_markup)
+            return
+        except Exception:
+            pass
+    if message is not None:
+        await message.reply_text(text, reply_markup=reply_markup)
+
+
 async def _deliver_batch(
     *,
     ctx: BotContext,
@@ -225,6 +243,7 @@ async def _deliver_batch(
     batch: dict[str, Any],
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
+    status_msg: Any = None,
 ) -> None:
     if await ctx.batch_manager.is_quiet_mode(chat_id):
         async def _send_digest(target_chat_id: int, batches: list[dict[str, Any]]) -> None:
@@ -236,19 +255,21 @@ async def _deliver_batch(
 
         queued_total = await ctx.batch_manager.enqueue_batch(chat_id, batch, _send_digest)
         item_count = len(batch.get("items") or [])
-        if update.message is not None:
-            await update.message.reply_text(
-                f"🤫 Queued Batch #{batch['id']} ({item_count} item(s)) for Quiet Batch digest "
-                f"({queued_total} queued). Use /flush to send now."
-            )
+        await _reply_or_edit(
+            status_msg,
+            update.message,
+            f"🤫 Queued Batch #{batch['id']} ({item_count} item(s)) for Quiet Batch digest "
+            f"({queued_total} queued). Use /flush to send now.",
+        )
         return
 
     custom_lists = await ctx.repo.get_all_custom_lists()
-    if update.message is not None:
-        await update.message.reply_text(
-            format_batch_message(batch),
-            reply_markup=build_batch_keyboard(batch, custom_lists),
-        )
+    await _reply_or_edit(
+        status_msg,
+        update.message,
+        format_batch_message(batch),
+        reply_markup=build_batch_keyboard(batch, custom_lists),
+    )
 
 
 # --- Slash Command Handlers ---
@@ -389,6 +410,12 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
 
     ctx = _get_ctx(context)
+    status_msg: Any = None
+    try:
+        status_msg = await update.message.reply_text("⏳ Processing...")
+    except Exception:
+        status_msg = None
+
     try:
         batch = await ingest_submission(
             repo=ctx.repo,
@@ -398,11 +425,11 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
         )
     except Exception as exc:
         logger.warning("Telegram text ingestion failed: %s", exc)
-        await update.message.reply_text(f"❌ Extraction failed: {exc}")
+        await _reply_or_edit(status_msg, update.message, f"❌ Extraction failed: {exc}")
         return
 
     if not batch:
-        await update.message.reply_text("Could not create pending batch.")
+        await _reply_or_edit(status_msg, update.message, "Could not create pending batch.")
         return
 
     await _deliver_batch(
@@ -411,6 +438,7 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
         batch=batch,
         update=update,
         context=context,
+        status_msg=status_msg,
     )
 
 
@@ -422,6 +450,11 @@ async def handle_photo_message(update: Update, context: ContextTypes.DEFAULT_TYP
     temp_dir = Path(settings.TEMP_MEDIA_DIR)
     temp_dir.mkdir(parents=True, exist_ok=True)
     temp_path: Path | None = None
+    status_msg: Any = None
+    try:
+        status_msg = await update.message.reply_text("⏳ Analyzing screenshot...")
+    except Exception:
+        status_msg = None
 
     try:
         if update.message.photo:
@@ -446,14 +479,14 @@ async def handle_photo_message(update: Update, context: ContextTypes.DEFAULT_TYP
         )
     except Exception as exc:
         logger.warning("Telegram photo ingestion failed: %s", exc)
-        await update.message.reply_text(f"❌ Screenshot extraction failed: {exc}")
+        await _reply_or_edit(status_msg, update.message, f"❌ Screenshot extraction failed: {exc}")
         return
     finally:
         if temp_path is not None:
             cleanup_temp_paths([temp_path])
 
     if not batch:
-        await update.message.reply_text("Could not extract recommendations from screenshot.")
+        await _reply_or_edit(status_msg, update.message, "Could not extract recommendations from screenshot.")
         return
 
     await _deliver_batch(
@@ -462,6 +495,7 @@ async def handle_photo_message(update: Update, context: ContextTypes.DEFAULT_TYP
         batch=batch,
         update=update,
         context=context,
+        status_msg=status_msg,
     )
 
 

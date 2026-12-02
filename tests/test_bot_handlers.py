@@ -113,6 +113,15 @@ class _FakePhotoSize:
         return _FakeTelegramFile(self._payload)
 
 
+class _FakeSentMessage:
+    def __init__(self, replies: list[dict[str, Any]], index: int) -> None:
+        self._replies = replies
+        self._index = index
+
+    async def edit_text(self, text: str, reply_markup: Any = None) -> None:
+        self._replies[self._index] = {"text": text, "reply_markup": reply_markup}
+
+
 class _FakeMessage:
     def __init__(
         self,
@@ -129,8 +138,10 @@ class _FakeMessage:
         self.document = None
         self.replies: list[dict[str, Any]] = []
 
-    async def reply_text(self, text: str, reply_markup: Any = None) -> None:
+    async def reply_text(self, text: str, reply_markup: Any = None) -> _FakeSentMessage:
+        idx = len(self.replies)
         self.replies.append({"text": text, "reply_markup": reply_markup})
+        return _FakeSentMessage(self.replies, idx)
 
 
 class _FakeCallbackQuery:

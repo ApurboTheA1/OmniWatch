@@ -190,3 +190,33 @@ async def test_analyzer_retries_transient_503_and_falls_back_gemini_model(
         "gemini-3.5-flash-lite",
     ]
     assert not img.exists()
+
+
+@pytest.mark.asyncio
+async def test_youtube_fast_path_skips_video_download_when_transcript_exists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from extractors.video_extractor import extract_video_content
+
+    download_called = False
+
+    def fake_transcript(_vid: str) -> str:
+        return "Today we are recommending Severance and Dune Part Two because both are incredible sci-fi masterpieces."
+
+    def fake_meta(_url: str) -> dict[str, object]:
+        return {"title": "Top Sci-Fi Picks", "creator": "@scififan", "description": "Watch these now."}
+
+    def fake_download(*args: object, **kwargs: object) -> dict[str, object]:
+        nonlocal download_called
+        download_called = True
+        return {}
+
+    monkeypatch.setattr("extractors.video_extractor._fetch_youtube_transcript_sync", fake_transcript)
+    monkeypatch.setattr("extractors.video_extractor._extract_ytdlp_metadata_only_sync", fake_meta)
+    monkeypatch.setattr("extractors.video_extractor._download_with_ytdlp_sync", fake_download)
+
+    res = await extract_video_content("https://www.youtube.com/watch?v=abc123DEF45", "youtube")
+    assert download_called is False
+    assert res.video_path is None
+    assert "Top Sci-Fi Picks" in res.text_context
+    assert "Severance" in res.text_context
