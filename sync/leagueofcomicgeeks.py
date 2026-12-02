@@ -8,15 +8,32 @@ from db.repository import Repository
 from sync.browser_manager import (
     BrowserManager,
     SessionExpiredError,
+    append_csv_fallback,
     click_first_visible,
     get_browser_manager,
     preflight_browser_target,
 )
-from sync.models import SyncTargetResult
+from sync.models import SyncTargetResult, format_hook_note
 
 logger = logging.getLogger(__name__)
 
 LEAGUEOFCOMICGEEKS_SUPPORTED_MEDIA = {"comic"}
+LOCG_CSV_FIELDS = ["Title", "EditionType", "SearchUrl", "Notes"]
+
+
+async def _write_locg_csv(item: dict[str, Any], *, search_url: str) -> str:
+    row = {
+        "Title": item.get("title") or "",
+        "EditionType": item.get("edition_type") or "",
+        "SearchUrl": search_url,
+        "Notes": format_hook_note(item, max_length=300),
+    }
+    csv_path = await append_csv_fallback(
+        "leagueofcomicgeeks_fallback.csv",
+        LOCG_CSV_FIELDS,
+        row,
+    )
+    return str(csv_path)
 
 
 async def sync_leagueofcomicgeeks_item(
@@ -45,8 +62,18 @@ async def sync_leagueofcomicgeeks_item(
 
     try:
         async with mgr.page("leagueofcomicgeeks") as page:
-            await page.goto(search_url, wait_until="domcontentloaded")
+            resp = await page.goto(search_url, wait_until="domcontentloaded")
             await mgr.assert_authenticated(page, "leagueofcomicgeeks")
+            status = getattr(resp, "status", None)
+            title_text = ""
+            try:
+                title_text = (await page.title() or "").strip()
+            except Exception:
+                title_text = ""
+            if status == 403 or title_text.lower() == "restricted":
+                raise SessionExpiredError(
+                    "League of Comic Geeks blocked headless search (HTTP 403 Restricted)"
+                )
 
             opened = await click_first_visible(
                 page,
@@ -86,10 +113,12 @@ async def sync_leagueofcomicgeeks_item(
                 extra={"list": "Wish List"},
             )
     except SessionExpiredError as exc:
+        csv_path = await _write_locg_csv(item, search_url=search_url)
         return SyncTargetResult(
             target="leagueofcomicgeeks",
             status="pending_retry",
-            detail=str(exc),
+            detail=f"{exc} (CSV fallback saved: {csv_path})",
             item_title=title,
             media_type=media_type,
+            extra={"csv_fallback": csv_path},
         )
