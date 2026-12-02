@@ -1,18 +1,24 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 from urllib.parse import quote_plus
+
+import httpx
 
 from config import settings
 from db.repository import Repository
 from sync.browser_manager import (
     BrowserManager,
     SessionExpiredError,
+    SessionMissingError,
     append_csv_fallback,
     click_first_visible,
     get_browser_manager,
     has_text_selector,
+    is_login_redirect,
+    load_session_cookies,
     preflight_browser_target,
     resolve_mirror_flag,
 )
@@ -23,6 +29,82 @@ logger = logging.getLogger(__name__)
 LETTERBOXD_SUPPORTED_MEDIA = {"movie", "anime"}
 LETTERBOXD_ANIME_FILM_FORMATS = {"movie", "ova"}
 LETTERBOXD_CSV_FIELDS = ["Title", "Year", "Directors", "tmdbID", "imdbID", "Tags"]
+LETTERBOXD_BASE_URL = "https://letterboxd.com"
+LETTERBOXD_FILM_HREF_RE = re.compile(r'href="(/film/[^"/]+/)"')
+LETTERBOXD_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+
+async def _sync_letterboxd_http(
+    *,
+    title: str,
+    year: Any,
+    cookies: dict[str, str],
+) -> list[str] | None:
+    """Fast HTTP Letterboxd watchlist sync via /s/search + /film/<slug>/json/ when cookies are valid.
+
+    Returns synced list names on success, or None when HTTP search is blocked (falling back to Playwright).
+    Raises SessionExpiredError if the Letterboxd session is unauthenticated/expired.
+    """
+    if not cookies:
+        return None
+
+    queries = [f"{title} {year}".strip()] if year else []
+    if title and title not in queries:
+        queries.append(title)
+
+    async with httpx.AsyncClient(
+        cookies=cookies,
+        headers={"User-Agent": LETTERBOXD_UA},
+        follow_redirects=True,
+        timeout=15.0,
+    ) as client:
+        film_path = ""
+        for q in queries:
+            search_resp = await client.get(f"{LETTERBOXD_BASE_URL}/s/search/films/{quote_plus(q)}/")
+            if is_login_redirect(str(search_resp.url)):
+                raise SessionExpiredError("Letterboxd session expired during HTTP search")
+            if search_resp.status_code == 403 or "just a moment" in search_resp.text.lower():
+                return None
+            search_resp.raise_for_status()
+            m = LETTERBOXD_FILM_HREF_RE.search(search_resp.text)
+            if m:
+                film_path = m.group(1)
+                break
+
+        if not film_path:
+            raise RuntimeError(f"Film not found on Letterboxd: '{title}'")
+
+        info_resp = await client.get(f"{LETTERBOXD_BASE_URL}{film_path}json/")
+        if info_resp.status_code == 403:
+            return None
+        info_resp.raise_for_status()
+        info = info_resp.json() if info_resp.content else {}
+        csrf = str(info.get("csrf") or "").strip()
+        action = str(info.get("watchlistAction") or "").strip()
+        if not csrf or not action:
+            raise SessionExpiredError("Letterboxd session expired (missing CSRF or watchlistAction)")
+
+        if action.endswith("/add-to-watchlist/"):
+            post_resp = await client.post(
+                f"{LETTERBOXD_BASE_URL}{action}",
+                data={"__csrf": csrf},
+                headers={
+                    "Referer": f"{LETTERBOXD_BASE_URL}{film_path}",
+                    "Origin": LETTERBOXD_BASE_URL,
+                    "X-Requested-With": "XMLHttpRequest",
+                },
+            )
+            if post_resp.status_code == 403:
+                return None
+            post_resp.raise_for_status()
+            payload = post_resp.json() if post_resp.content else {}
+            if not payload.get("result"):
+                raise SessionExpiredError("Letterboxd rejected watchlist update; re-login may be needed")
+
+        return ["Watchlist"]
 
 
 def _is_supported_letterboxd_item(item: dict[str, Any]) -> tuple[bool, str]:
@@ -100,6 +182,25 @@ async def sync_letterboxd_item(
     search_url = f"https://letterboxd.com/search/films/{quote_plus(query)}/"
 
     try:
+        if not mgr.has_session("letterboxd"):
+            raise SessionMissingError("No saved Letterboxd session")
+
+        cookies = load_session_cookies(
+            "letterboxd",
+            sessions_dir=mgr.session_path("letterboxd").parent,
+        )
+        if cookies and getattr(mgr, "_browser_factory", None) is None:
+            http_lists = await _sync_letterboxd_http(title=title, year=year, cookies=cookies)
+            if http_lists is not None:
+                return SyncTargetResult(
+                    target="letterboxd",
+                    status="synced",
+                    detail=f"Added to {', '.join(http_lists)}",
+                    item_title=title,
+                    media_type=media_type,
+                    extra={"lists": http_lists, "tags": tags, "via": "http"},
+                )
+
         async with mgr.page("letterboxd") as page:
             await page.goto(search_url, wait_until="domcontentloaded")
             await mgr.assert_authenticated(page, "letterboxd")

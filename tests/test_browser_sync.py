@@ -367,6 +367,49 @@ async def test_letterboxd_sync_skips_episodic_and_writes_csv_fallback(
     assert "Watchlist" in anime_film_res.extra["lists"]
     assert "OmniWatch" in anime_film_res.extra["lists"]
 
+    # 4. Fast HTTP path syncs via /s/search/films + /film/<slug>/json/ + /add-to-watchlist/
+    _write_state_file(
+        sessions_dir,
+        "letterboxd",
+        cookies=[{"name": "letterboxd.user", "value": "alice", "domain": "letterboxd.com", "path": "/"}],
+    )
+    http_calls: list[tuple[str, str]] = []
+
+    def lb_http_handler(request: httpx.Request) -> httpx.Response:
+        http_calls.append((request.method, request.url.path))
+        if request.url.path.startswith("/s/search/films/"):
+            return httpx.Response(200, text='<ul><li><a href="/film/insidious/">Insidious</a></li></ul>')
+        if request.url.path == "/film/insidious/json/":
+            return httpx.Response(
+                200,
+                json={
+                    "result": True,
+                    "csrf": "csrf-123",
+                    "watchlistAction": "/film/insidious/add-to-watchlist/",
+                },
+            )
+        if request.url.path == "/film/insidious/add-to-watchlist/":
+            assert "__csrf=csrf-123" in request.content.decode("utf-8")
+            return httpx.Response(200, json={"result": True, "filmInWatchlist": True})
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(lb_http_handler)
+    orig_async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        "sync.letterboxd.httpx.AsyncClient",
+        lambda *a, **k: orig_async_client(transport=transport, **{kk: vv for kk, vv in k.items() if kk != "transport"}),
+    )
+    http_mgr = BrowserManager(sessions_dir=sessions_dir)
+    http_res = await sync_letterboxd_item(
+        {"title": "Insidious", "media_type": "movie", "year": 2010},
+        repo=repo,
+        mirror_to_omniwatch=False,
+        browser_manager=http_mgr,
+    )
+    assert http_res.status == "synced"
+    assert http_res.extra["via"] == "http"
+    assert ("POST", "/film/insidious/add-to-watchlist/") in http_calls
+
 
 async def _async_val(val: Any) -> Any:
     return val
