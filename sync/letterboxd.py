@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Any
@@ -35,6 +36,14 @@ LETTERBOXD_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
+_letterboxd_http_lock: asyncio.Lock | None = None
+
+
+def _get_letterboxd_http_lock() -> asyncio.Lock:
+    global _letterboxd_http_lock
+    if _letterboxd_http_lock is None:
+        _letterboxd_http_lock = asyncio.Lock()
+    return _letterboxd_http_lock
 
 
 async def _sync_letterboxd_http(
@@ -58,56 +67,58 @@ async def _sync_letterboxd_http(
     if title and title not in queries:
         queries.append(title)
 
-    async with httpx.AsyncClient(
-        cookies=http_cookies,
-        headers={"User-Agent": LETTERBOXD_UA},
-        follow_redirects=True,
-        timeout=15.0,
-    ) as client:
-        film_path = ""
-        for q in queries:
-            search_resp = await client.get(f"{LETTERBOXD_BASE_URL}/s/search/films/{quote_plus(q)}/")
-            if is_login_redirect(str(search_resp.url)):
-                raise SessionExpiredError("Letterboxd session expired during HTTP search")
-            if search_resp.status_code == 403 or "just a moment" in search_resp.text.lower():
+    async with _get_letterboxd_http_lock():
+        await asyncio.sleep(0.35)
+        async with httpx.AsyncClient(
+            cookies=http_cookies,
+            headers={"User-Agent": LETTERBOXD_UA},
+            follow_redirects=True,
+            timeout=15.0,
+        ) as client:
+            film_path = ""
+            for q in queries:
+                search_resp = await client.get(f"{LETTERBOXD_BASE_URL}/s/search/films/{quote_plus(q)}/")
+                if is_login_redirect(str(search_resp.url)):
+                    raise SessionExpiredError("Letterboxd session expired during HTTP search")
+                if search_resp.status_code == 403 or "just a moment" in search_resp.text.lower():
+                    return None
+                search_resp.raise_for_status()
+                m = LETTERBOXD_FILM_HREF_RE.search(search_resp.text)
+                if m:
+                    film_path = m.group(1)
+                    break
+
+            if not film_path:
+                raise RuntimeError(f"Film not found on Letterboxd: '{title}'")
+
+            info_resp = await client.get(f"{LETTERBOXD_BASE_URL}{film_path}json/")
+            if info_resp.status_code == 403:
                 return None
-            search_resp.raise_for_status()
-            m = LETTERBOXD_FILM_HREF_RE.search(search_resp.text)
-            if m:
-                film_path = m.group(1)
-                break
+            info_resp.raise_for_status()
+            info = info_resp.json() if info_resp.content else {}
+            csrf = str(info.get("csrf") or "").strip()
+            action = str(info.get("watchlistAction") or "").strip()
+            if not csrf or not action:
+                raise SessionExpiredError("Letterboxd session expired (missing CSRF or watchlistAction)")
 
-        if not film_path:
-            raise RuntimeError(f"Film not found on Letterboxd: '{title}'")
+            if action.endswith("/add-to-watchlist/"):
+                post_resp = await client.post(
+                    f"{LETTERBOXD_BASE_URL}{action}",
+                    data={"__csrf": csrf},
+                    headers={
+                        "Referer": f"{LETTERBOXD_BASE_URL}{film_path}",
+                        "Origin": LETTERBOXD_BASE_URL,
+                        "X-Requested-With": "XMLHttpRequest",
+                    },
+                )
+                if post_resp.status_code == 403:
+                    return None
+                post_resp.raise_for_status()
+                payload = post_resp.json() if post_resp.content else {}
+                if not payload.get("result"):
+                    raise SessionExpiredError("Letterboxd rejected watchlist update; re-login may be needed")
 
-        info_resp = await client.get(f"{LETTERBOXD_BASE_URL}{film_path}json/")
-        if info_resp.status_code == 403:
-            return None
-        info_resp.raise_for_status()
-        info = info_resp.json() if info_resp.content else {}
-        csrf = str(info.get("csrf") or "").strip()
-        action = str(info.get("watchlistAction") or "").strip()
-        if not csrf or not action:
-            raise SessionExpiredError("Letterboxd session expired (missing CSRF or watchlistAction)")
-
-        if action.endswith("/add-to-watchlist/"):
-            post_resp = await client.post(
-                f"{LETTERBOXD_BASE_URL}{action}",
-                data={"__csrf": csrf},
-                headers={
-                    "Referer": f"{LETTERBOXD_BASE_URL}{film_path}",
-                    "Origin": LETTERBOXD_BASE_URL,
-                    "X-Requested-With": "XMLHttpRequest",
-                },
-            )
-            if post_resp.status_code == 403:
-                return None
-            post_resp.raise_for_status()
-            payload = post_resp.json() if post_resp.content else {}
-            if not payload.get("result"):
-                raise SessionExpiredError("Letterboxd rejected watchlist update; re-login may be needed")
-
-        return ["Watchlist"]
+            return ["Watchlist"]
 
 
 def _is_supported_letterboxd_item(item: dict[str, Any]) -> tuple[bool, str]:
