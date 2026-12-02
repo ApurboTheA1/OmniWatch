@@ -1062,13 +1062,18 @@ class BrowserManager:
         )
         stderr_path = state_path.parent / f"{key}_login.stderr.log"
         stderr_file = stderr_path.open("wb")
+        popen_kwargs: dict[str, Any] = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": stderr_file,
+        }
+        if sys.platform == "win32":
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = 1  # SW_SHOWNORMAL
+            popen_kwargs["startupinfo"] = startupinfo
         try:
-            proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=stderr_file,
-            )
+            proc = subprocess.Popen(cmd, **popen_kwargs)
         finally:
             try:
                 stderr_file.close()
