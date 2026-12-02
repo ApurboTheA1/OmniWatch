@@ -188,7 +188,7 @@ async def oauth_start(
         verifier = secrets.token_urlsafe(64)[:128]
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
         state_payload["code_verifier"] = verifier
-        auth_url = f"{SIMKL_AUTH_URL}?{urlencode({'response_type': 'code', 'client_id': cid, 'redirect_uri': callback_uri, 'state': state, 'code_challenge': challenge, 'code_challenge_method': 'S256'})}"
+        auth_url = f"{SIMKL_AUTH_URL}?{urlencode({'response_type': 'code', 'client_id': cid, 'redirect_uri': callback_uri, 'state': state, 'scope': 'media:read media:write', 'code_challenge': challenge, 'code_challenge_method': 'S256'})}"
     elif key == "kitsu":
         params = {"response_type": "code", "redirect_uri": callback_uri, "state": state}
         auth_url = f"{KITSU_AUTH_URL}?{urlencode(params)}"

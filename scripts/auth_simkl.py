@@ -50,6 +50,7 @@ async def authorize_simkl(
                 "response_type": "code",
                 "client_id": client_id,
                 "redirect_uri": redirect_uri,
+                "scope": "media:read media:write",
                 "code_challenge": challenge,
                 "code_challenge_method": "S256",
             }

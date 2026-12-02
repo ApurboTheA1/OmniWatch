@@ -99,6 +99,16 @@ async def sync_simkl_item(
             },
             json={bucket: [entry]},
         )
+        if resp.status_code >= 400:
+            try:
+                err_body = resp.json()
+                msg = err_body.get("message") or err_body.get("error_description") or err_body.get("error")
+                if msg:
+                    raise RuntimeError(f"Simkl HTTP {resp.status_code}: {msg}")
+            except RuntimeError:
+                raise
+            except Exception:
+                pass
         resp.raise_for_status()
         return SyncTargetResult(
             target="simkl",
