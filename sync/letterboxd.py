@@ -48,7 +48,10 @@ async def _sync_letterboxd_http(
     Returns synced list names on success, or None when HTTP search is blocked (falling back to Playwright).
     Raises SessionExpiredError if the Letterboxd session is unauthenticated/expired.
     """
-    if not cookies:
+    http_cookies = {
+        k: v for k, v in cookies.items() if not k.lower().startswith(("cf_", "__cf"))
+    }
+    if not http_cookies:
         return None
 
     queries = [f"{title} {year}".strip()] if year else []
@@ -56,7 +59,7 @@ async def _sync_letterboxd_http(
         queries.append(title)
 
     async with httpx.AsyncClient(
-        cookies=cookies,
+        cookies=http_cookies,
         headers={"User-Agent": LETTERBOXD_UA},
         follow_redirects=True,
         timeout=15.0,

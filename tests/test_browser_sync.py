@@ -371,11 +371,15 @@ async def test_letterboxd_sync_skips_episodic_and_writes_csv_fallback(
     _write_state_file(
         sessions_dir,
         "letterboxd",
-        cookies=[{"name": "letterboxd.user", "value": "alice", "domain": "letterboxd.com", "path": "/"}],
+        cookies=[
+            {"name": "letterboxd.user", "value": "alice", "domain": "letterboxd.com", "path": "/"},
+            {"name": "cf_clearance", "value": "brave-only-cf", "domain": ".letterboxd.com", "path": "/"},
+        ],
     )
     http_calls: list[tuple[str, str]] = []
 
     def lb_http_handler(request: httpx.Request) -> httpx.Response:
+        assert "cf_clearance" not in request.headers.get("cookie", "")
         http_calls.append((request.method, request.url.path))
         if request.url.path.startswith("/s/search/films/"):
             return httpx.Response(200, text='<ul><li><a href="/film/insidious/">Insidious</a></li></ul>')
