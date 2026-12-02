@@ -103,6 +103,17 @@ async def sync_letterboxd_item(
         async with mgr.page("letterboxd") as page:
             await page.goto(search_url, wait_until="domcontentloaded")
             await mgr.assert_authenticated(page, "letterboxd")
+            page_title = ""
+            title_fn = getattr(page, "title", None)
+            if callable(title_fn):
+                try:
+                    page_title = str(await title_fn() or "").strip().lower()
+                except Exception:
+                    page_title = ""
+            if any(tok in page_title for tok in ("just a moment", "attention required", "checking your browser")):
+                raise SessionExpiredError(
+                    "Cloudflare blocked headless Letterboxd sync; import the CSV fallback at letterboxd.com/import"
+                )
 
             clicked_film = await click_first_visible(
                 page,

@@ -247,16 +247,16 @@ def test_login_redirect_detector() -> None:
 
     assert LOGIN_URLS["comick"] == "https://comick.dev/user/login"
     assert LOGIN_URLS["fable"] == "https://app.makeitfable.com/login"
-    assert LOGIN_URLS["seekuel"] == "https://seekquel.app/auth/login"
+    assert LOGIN_URLS["seekuel"] == "https://seekuel.com/auth/login"
     assert "makeitfable.com" in BROWSER_TARGET_DOMAINS["fable"]
-    assert BROWSER_TARGET_DOMAINS["seekuel"] == ("seekquel.app",)
+    assert BROWSER_TARGET_DOMAINS["seekuel"] == ("seekuel.com", "seekuel.app", "seekquel.app")
 
     assert is_login_redirect("https://letterboxd.com/sign-in/") is True
     assert is_login_redirect("https://www.goodreads.com/user/sign_in") is True
     assert is_login_redirect("https://app.thestorygraph.com/users/sign_in") is True
     assert is_login_redirect("https://www.grouvee.com/accounts/login/?next=/games/") is True
     assert is_login_redirect("https://app.makeitfable.com/login") is True
-    assert is_login_redirect("https://seekquel.app/auth/login") is True
+    assert is_login_redirect("https://seekuel.com/auth/login") is True
     assert is_login_redirect("https://comick.dev/user/login") is True
     assert is_login_redirect("https://letterboxd.com/film/dune-part-two/") is False
     assert is_login_redirect("https://example.com/home", title="Sign In", body_text="Password") is True
@@ -315,6 +315,23 @@ async def test_letterboxd_sync_skips_episodic_and_writes_csv_fallback(
     assert rows[0]["Title"] == "Dune: Part Two"
     assert rows[0]["tmdbID"] == "693134"
     assert "omniwatch" in rows[0]["Tags"]
+
+    # 2b. Cloudflare challenge page triggers CSV fallback + clear message instead of 'Film not found'
+    _write_state_file(sessions_dir, "letterboxd")
+    cf_page = _FakePage(title="Just a moment...")
+    cf_mgr = BrowserManager(
+        sessions_dir=sessions_dir,
+        browser_factory=lambda: _async_val(_FakeBrowser(lambda _: cf_page)),
+    )
+    cf_res = await sync_letterboxd_item(
+        {"title": "Insidious", "media_type": "movie", "year": 2010},
+        repo=repo,
+        mirror_to_omniwatch=False,
+        browser_manager=cf_mgr,
+    )
+    assert cf_res.status == "pending_retry"
+    assert "Cloudflare" in cf_res.detail
+    assert "csv_fallback" in cf_res.extra
 
     # 3. With valid session & Playwright page, anime film syncs cleanly
     _write_state_file(sessions_dir, "letterboxd")
@@ -802,6 +819,13 @@ async def test_patchright_clean_launch_args_and_cdp_login_session_save(
     ]
     await sync_mgr.close()
 
+    monkeypatch.setattr(settings, "BROWSER_EXECUTABLE_PATH", "")
+    bundled_mgr = BrowserManager(sessions_dir=sessions_dir)
+    await bundled_mgr._ensure_browser()
+    assert launched_sync_kwargs[-1] == {"headless": True, "args": ["--no-first-run"]}
+    await bundled_mgr.close()
+    monkeypatch.setattr(settings, "BROWSER_EXECUTABLE_PATH", str(brave_exe))
+
     # Verify run_headed_login spawns real browser via subprocess.Popen, polls /json/version,
     # and snapshots cookies via raw browser-level CDP Storage.getCookies (zero Playwright tab flickering!)
     popen_calls: list[tuple[list[str], dict[str, Any]]] = []
@@ -872,7 +896,22 @@ async def test_patchright_clean_launch_args_and_cdp_login_session_save(
                         },
                     }
                 )
-            # Simulate user closing the browser right after the first cookie snapshot
+            if method == "Target.attachToTarget":
+                return json.dumps({"id": req_id, "result": {"sessionId": "target-session-1"}})
+            if method == "Runtime.evaluate":
+                return json.dumps(
+                    {
+                        "id": req_id,
+                        "result": {
+                            "result": {
+                                "type": "object",
+                                "subtype": "array",
+                                "value": [{"name": "session_token", "value": "local-session"}],
+                            }
+                        },
+                    }
+                )
+            # Simulate user closing the browser right after the first cookie snapshot.
             self._proc.returncode = 0
             return json.dumps(
                 {
@@ -931,7 +970,12 @@ async def test_patchright_clean_launch_args_and_cdp_login_session_save(
     assert saved_path == sessions_dir / "letterboxd_state.json"
     assert saved_path.exists()
     saved_data = json.loads(saved_path.read_text(encoding="utf-8"))
-    assert saved_data["origins"] == []
+    assert saved_data["origins"] == [
+        {
+            "origin": "https://letterboxd.com",
+            "localStorage": [{"name": "session_token", "value": "local-session"}],
+        }
+    ]
     assert len(saved_data["cookies"]) == 1
     assert saved_data["cookies"][0]["name"] == "letterboxd.user"
     assert saved_data["cookies"][0]["value"] == "pass"
@@ -954,7 +998,12 @@ async def test_patchright_clean_launch_args_and_cdp_login_session_save(
     assert cmd[-1] == "https://letterboxd.com/sign-in/"
     assert version_polls == [f"http://127.0.0.1:{chosen_port}/json/version"]
     assert ws_urls_connected == [f"ws://127.0.0.1:{chosen_port}/devtools/browser/test-id"]
-    assert cdp_methods_called == ["Target.getTargets", "Storage.getCookies"]
+    assert cdp_methods_called == [
+        "Target.getTargets",
+        "Storage.getCookies",
+        "Target.attachToTarget",
+        "Runtime.evaluate",
+    ]
     assert (sessions_dir / "login_profile").is_dir()
 
     # Verify early browser exit reports stderr log cleanly before connecting
@@ -1073,6 +1122,8 @@ def test_connections_single_browser_login_button_cdp_spawn_and_duplicate_guard(
                 },
             )
             assert env_resp.status_code == 200
+            assert 'id="browser-env-active"' in env_resp.text
+            assert str(custom_exe) in env_resp.text
             assert settings.BROWSER_EXECUTABLE_PATH == str(custom_exe)
 
             conn_page = client.get("/connections")
@@ -1204,6 +1255,29 @@ async def test_cdp_login_rejects_foreign_and_prelogin_cookies(
         is False
     )
     assert is_authenticated_storage_state("seekuel", {"cookies": [{"name": "auth_token", "value": "jwt", "domain": "seekquel.app"}]}) is True
+    assert is_authenticated_storage_state("seekuel", {"cookies": [{"name": "auth_token", "value": "jwt", "domain": "seekuel.app"}]}) is True
+    assert is_authenticated_storage_state(
+        "seekuel",
+        {
+            "origins": [
+                {
+                    "origin": "https://seekuel.com",
+                    "localStorage": [{"name": "auth_token", "value": "jwt"}],
+                }
+            ]
+        },
+    ) is True
+    assert is_authenticated_storage_state(
+        "seekuel",
+        {
+            "origins": [
+                {
+                    "origin": "https://unrelated.example",
+                    "localStorage": [{"name": "auth_token", "value": "jwt"}],
+                }
+            ]
+        },
+    ) is False
     assert is_authenticated_storage_state("storygraph", {"cookies": [{"name": "cf_clearance", "value": "cf", "domain": ".thestorygraph.com"}]}) is False
     assert is_authenticated_storage_state("comick", {"cookies": [{"name": "cf_clearance", "value": "cf", "domain": ".comick.dev"}, {"name": "_ga", "value": "1", "domain": ".comick.dev"}]}) is False
     assert is_authenticated_storage_state("fable", {"cookies": [{"name": "_dd_s", "value": "1", "domain": "fable.co"}, {"name": "geoIpCountrySet", "value": "US", "domain": "fable.co"}]}) is False
@@ -1293,8 +1367,7 @@ async def test_cdp_login_rejects_foreign_and_prelogin_cookies(
         timeout_seconds=10,
         snapshot_interval=0.01,
         cdp_poll_interval=0.01,
-        reused_existing=True,
-        tracked_target_id="TAB_BG",
+        reused_existing=False,
     )
     assert not bg_path.exists()
     assert clear_browser_session("backloggd", sessions_dir=sessions_dir) is False
